@@ -4,7 +4,7 @@ A TikTok tweak (Theos, iOS)
 ## Features
 
 ### Feed
-No Ads, Auto Play Next Video, Show Progress Bar, Persistent Progress Slider, Faster Feed Scrolling, Show/Hide UI Button, Skip Recommendations, Disable Live Broadcast, Disable Pull-to-refresh, Disable Feed Refresh, Hide Tako Button, Hide AI Videos, Hide Caption/Hashtags, Hide Comments Button, Hide Likes Button, Hide Audio Title, Hide Share Button, Hide Search Button, Hide Account Suggestions, Show Exact Post Timestamp, Show Content Region Badge, Extended Comment Limit, Stop Playback, Buttons on Right Side, Show Usernames, Video Like Count, Video Upload Date, Hide Live Button, Hide Download Button (TikTok's native one), Hide Video Button (the tab bar "+"), Hide Find Similar, Hide Feed Tabs (Following/Friends/For You strip), Hide Friends Tab, Hide Profile Tab, Hide Tab Bar Text, Hide UI Button Behavior (ask each time / this video only / all videos)
+No Ads, Auto Play Next Video, Show Progress Bar, Persistent Progress Slider, Faster Feed Scrolling, Show/Hide UI Button, Skip Recommendations, Disable Live Broadcast, Disable Pull-to-refresh, Disable Feed Refresh, Hide Tako Button, Hide AI Videos, Hide Caption/Hashtags, Hide Comments Button, Hide Likes Button, Hide Audio Title, Hide Share Button, Hide Search Button, Hide Account Suggestions, Show Exact Post Timestamp, Show Content Region Badge, Extended Comment Limit, Stop Playback, Buttons on Right Side, Show Usernames, Video Like Count, Video Upload Date, Hide Live Button, Hide Download Button (TikTok's native one), Hide Video Button (the tab bar "+"), Hide Find Similar, Hide Feed Tabs (Following/Friends/For You strip), Hide Friends Tab, Hide Profile Tab, Hide Tab Bar Text, Hide UI Button Behavior (ask each time / this video only / all videos), Blurred Video Behind Menus (comments/share/other panels show a full-size blurred video instead of the shrunk one)
 
 ### Video & Photos
 Download Videos, Download HD Video, Download Photos (all or a specific one, no watermark), Download Music, Remove Watermark, Download Button / Share Sheet toggles, Persistent Playback Speed, Copy Description, Copy Video Link, Copy Music Link, Post Stats
@@ -28,10 +28,16 @@ Hide Typing Indicator, Read Chats Anonymously, Anti Delete Messages, DM Delete C
 Save Downloads To Vault, Media Vault (browse/share/delete everything saved)
 
 ### Privacy & Anonymity
-Ghost Mode (anonymous story views, private profile visits, hidden read receipts and typing indicator in one toggle)
+Ghost Mode (anonymous story views, private profile visits, hidden read receipts and typing indicator), with its own screen to pick exactly what is hidden (online status, Friends-feed views, repost views) and a list of excluded users who still get normal activity
+
+### Clean Identity
+Hide video usernames, all avatars, the music disc and comment usernames/@mentions (everything off by default)
+
+### Offline Videos
+Choose how many videos TikTok's offline list downloads (opens TikTok's own picker)
 
 ### Other
-Like Confirmation, Follow Confirmation, Confirm Repost, Confirm Add To Favorites, Confirm Sending Comment, Always Open Safari, Always Upload HD, Region Changing, Disable Sensitive Content, Disable Warnings, Share Sheet For Custom Save Location, App Lock, Lock Chats, Fast Logout, Auto Clear History, OLED Mode, Custom Accent Color, Enable Liquid Glass UI (with separate toggles for buttons/menus, toasts/notices, and modals/sheets), Enable Flex, Remove Logged-In Account Limit, Disable Phone Binding Popup, Live Button Action (default / Infinitok settings / playback speed), Custom Font (import/reset a .ttf/.otf/.ttc), Alternate App Icons, Settings Search, Debug Logging & Export/Clear Debug Log, Contributors screen
+Like Confirmation, Follow Confirmation, Confirm Repost, Confirm Add To Favorites, Confirm Sending Comment, Always Open Safari, Always Upload HD, Region Changing, Disable Sensitive Content, Disable Warnings, Share Sheet For Custom Save Location, App Lock, Lock Chats, Fast Logout, Auto Clear History, OLED Mode, Custom Accent Color, Enable Liquid Glass UI (with separate toggles for buttons/menus, toasts/notices, and modals/sheets), Liquid Glass Tab Bar (iOS 26+ only, verified against TikTok 48.1.0), Open FLEX (shown only when FLEX is present), Remove Logged-In Account Limit, Disable Phone Binding Popup, Live Button Action (default / Infinitok settings / playback speed), Custom Font (import/reset a .ttf/.otf/.ttc), Alternate App Icons, Settings Search, Debug Logging & Export/Clear Debug Log, Contributors screen
 
 ## Settings
 Full-screen with a back button and animated open/close. The "Infinitok settings" row inserted into TikTok's own Settings list uses a grey icon.
@@ -44,7 +50,7 @@ Full-screen with a back button and animated open/close. The "Infinitok settings"
 - [BandarHL](https://github.com/BandarHL)
 
 ## Localization
-English and Arabic.
+English, Arabic and Turkish.
 
 ## CI: Build & Inject
 `.github/workflows/build-and-inject.yml`, manually triggered. Inputs:

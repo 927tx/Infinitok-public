@@ -373,17 +373,11 @@
 @interface TTKSearchEntranceButton: UIButton
 @end
 
-@interface AWEPlayInteractionDescriptionElement : UIView
+@interface TTKFeedInteractionViewElement : NSObject
+- (UIView *)viewIfLoaded;
 @end
-@interface AWEPlayInteractionCommentElement : UIView
-@end
-@interface AWEPlayInteractionLikeElement : UIView
-@end
-@interface AWEPlayInteractionMusicElement : UIView
-@end
-@interface AWEPlayInteractionMusicInfoElement : UIView
-@end
-@interface AWEPlayInteractionShareElement : UIView
+@interface AWEPlayInteractionAIGCLabelElement : TTKFeedInteractionViewElement
+- (BOOL)shouldShowAIGCLabelWithModel:(id)model;
 @end
 
 @interface AWEPlayInteractionProgressManager : NSObject
@@ -439,6 +433,15 @@
 
 @interface TTKProfileExternalUserRelationInfoLikeComponent : NSObject
 @property (nonatomic, strong, readwrite) UILabel *countLabel;
+@end
+
+@interface TTKTabBarLiquidGlassConfig : NSObject
++ (BOOL)liquidGlassABEnabled;
++ (BOOL)isLiquidGlassTabBarAllowed;
++ (BOOL)nonFullScreenLiquidGlassEnabled;
++ (BOOL)scrollScaleEnabled;
++ (BOOL)pillFirstDeferredTabSwitchEnabled;
++ (NSInteger)liquidGlassTabBarLaunchOpt;
 @end
 
 @interface TTKProfileViewsVisitor : NSObject

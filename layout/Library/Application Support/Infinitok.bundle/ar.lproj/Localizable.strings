@@ -259,7 +259,25 @@
 "settings.hide_ui_button_mode.this_video" = "هذا الفيديو فقط";
 "settings.hide_ui_button_mode.all" = "جميع الفيديوهات";
 "extra.ghost_mode.title" = "وضع الشبح";
-"extra.ghost_mode.detail" = "مشاهدة القصص بسرية، زيارة الملفات بخصوصية، إخفاء الإيصالات ومؤشر الكتابة في خيار واحد.";
+"extra.ghost_mode.detail" = "اختر النشاط الذي يخفيه وضع الشبح.";
+"ghost.excluded_users" = "المستخدمون المستثنون";
+"ghost.exclusions.detail" = "تعمل إشعارات القراءة ومشاهدات القصص والملفات الشخصية ومؤشر الكتابة كالمعتاد لهؤلاء المستخدمين عندما يتعرّف تيك توك على المستلِم.";
+"ghost.add_user" = "استثناء مستخدم";
+"ghost.add_user.detail" = "أدخل معرّف مستخدم تيك توك الرقمي. بعد تفعيل نسخ معلومات الملف الشخصي، اضغط مطولاً على نص في الملف الشخصي واختر نسخ معرّف المستخدم.";
+"ghost.user_id" = "معرّف مستخدم تيك توك";
+"ghost.add" = "إضافة";
+"ghost.invalid_user_id" = "معرّف مستخدم تيك توك غير صالح";
+"ghost.copy_user_id" = "نسخ معرّف المستخدم";
+"ghost.hide_online_status" = "إخفاء حالة الاتصال";
+"ghost.hide_friends_feed_views" = "إخفاء مشاهدات خلاصة الأصدقاء";
+"ghost.hide_repost_views" = "إخفاء مشاهدات إعادة النشر";
+"settings.liquid_glass_tab_bar.title" = "تفعيل شريط تبويب Liquid Glass";
+"settings.liquid_glass_tab_bar.detail" = "استخدم Liquid Glass على الأجهزة المؤهلة. أعد تشغيل تيك توك بعد تغيير هذا الإعداد.";
+"settings.offline_video_picker.title" = "اختيار عدد التنزيلات";
+"settings.offline_video_picker.detail" = "افتح قائمة تيك توك لاختيار عدد مدعوم أو الضبط التلقائي عند توفره.";
+"settings.offline_video_picker.unavailable" = "قائمة فيديوهات تيك توك بلا إنترنت غير متاحة";
+"section.offline_videos" = "فيديوهات بلا إنترنت";
+"settings.open_flex.title" = "فتح FLEX";
 "extra.hide_feed_tabs.title" = "إخفاء تبويبات الخلاصة";
 "extra.hide_feed_tabs.detail" = "إخفاء شريط تبويبات الخلاصة العلوي.";
 "extra.hide_tab_slot_second.title" = "إخفاء تبويب الأصدقاء";
@@ -283,3 +301,14 @@
 "extra.enable_comment_repost.title" = "تفعيل إعادة نشر التعليقات";
 "extra.enable_comment_repost.detail" = "يفعّل ميزة إعادة نشر التعليق في TikTok. أعد تشغيل TikTok بعد التغيير.";
 "extra.hide_find_similar.detail" = "يزيل أزرار \"البحث عن مشابه\" / \"البحث بهذه الصورة\" وعلامات التسوق.";
+
+// CleanIdentity
+"section.clean_identity" = "إخفاء الهوية والموسيقى";
+"clean_identity.video_usernames.title" = "إخفاء أسماء مستخدمي الفيديو";
+"clean_identity.video_usernames.detail" = "إخفاء اسم صاحب الفيديو في الخلاصة.";
+"clean_identity.all_avatars.title" = "إخفاء الصور الشخصية ومعلومات الملف الشخصي";
+"clean_identity.all_avatars.detail" = "إخفاء جميع الصور الشخصية بما فيها صور البحث والبث المباشر الشائع، وأسماء المستخدمين في البحث والملفات الشخصية، والنبذة الشخصية.";
+"clean_identity.music_disc.title" = "إخفاء قرص الموسيقى";
+"clean_identity.music_disc.detail" = "إخفاء قرص الموسيقى وواجهة الموسيقى.";
+"clean_identity.comment_usernames.title" = "إخفاء أسماء المعلقين";
+"clean_identity.comment_usernames.detail" = "إخفاء أسماء المعلقين والمنشئين والإشارات.";

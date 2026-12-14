@@ -259,7 +259,25 @@
 "settings.hide_ui_button_mode.this_video" = "Yalnızca Bu Video";
 "settings.hide_ui_button_mode.all" = "Tüm Videolar";
 "extra.ghost_mode.title" = "Hayalet Modu";
-"extra.ghost_mode.detail" = "Anonim hikaye görüntüleme, gizli profil ziyareti, okundu bilgisi ve yazıyor göstergesi yok.";
+"extra.ghost_mode.detail" = "Hayalet Modu’nun hangi etkinlikleri gizleyeceğini seçin.";
+"ghost.excluded_users" = "Hariç Tutulan Kullanıcılar";
+"ghost.exclusions.detail" = "TikTok alıcıyı belirlediğinde okundu bilgisi, hikâye ve profil görüntülemeleri ile yazıyor göstergesi bu kullanıcılar için normal çalışır.";
+"ghost.add_user" = "Kullanıcıyı Hariç Tut";
+"ghost.add_user.detail" = "Sayısal TikTok kullanıcı kimliğini girin. Profil Bilgilerini Kopyala açıkken profildeki bir metne basılı tutun ve Kullanıcı Kimliğini Kopyala’yı seçin.";
+"ghost.user_id" = "TikTok kullanıcı kimliği";
+"ghost.add" = "Ekle";
+"ghost.invalid_user_id" = "Geçersiz TikTok kullanıcı kimliği";
+"ghost.copy_user_id" = "Kullanıcı Kimliğini Kopyala";
+"ghost.hide_online_status" = "Çevrimiçi Durumunu Gizle";
+"ghost.hide_friends_feed_views" = "Arkadaş Akışı Görüntülemelerini Gizle";
+"ghost.hide_repost_views" = "Yeniden Paylaşım Görüntülemelerini Gizle";
+"settings.liquid_glass_tab_bar.title" = "Liquid Glass Sekme Çubuğunu Etkinleştir";
+"settings.liquid_glass_tab_bar.detail" = "Uygun aygıtlarda Liquid Glass kullanın. Bu ayarı değiştirdikten sonra TikTok’u yeniden başlatın.";
+"settings.offline_video_picker.title" = "İndirme Sayısını Seç";
+"settings.offline_video_picker.detail" = "Desteklenen sayılar ve varsa Otomatik Ayarla için TikTok seçicisini açın.";
+"settings.offline_video_picker.unavailable" = "TikTok’un Çevrimdışı Videolar seçicisi kullanılamıyor";
+"section.offline_videos" = "Çevrimdışı Videolar";
+"settings.open_flex.title" = "FLEX’i Aç";
 "extra.hide_feed_tabs.title" = "Akış Sekmelerini Gizle";
 "extra.hide_feed_tabs.detail" = "Akışın üstündeki Takip / Arkadaşlar / Sana Özel sekmelerini gizle.";
 "extra.hide_tab_slot_second.title" = "Arkadaşlar Sekmesini Gizle";
@@ -283,3 +301,14 @@
 "extra.enable_comment_repost.title" = "Yorum Yeniden Paylaşımlarını Etkinleştir";
 "extra.enable_comment_repost.detail" = "Yorumu yeniden paylaşma özelliğini açar. Sonra TikTok'u yeniden başlatın.";
 "extra.hide_find_similar.detail" = "Videolardaki \"Benzerini bul\" / \"Bu görseli ara\" butonlarını ve alışveriş etiketlerini kaldırır.";
+
+// CleanIdentity
+"section.clean_identity" = "Kimlik ve Müzik Gizleme";
+"clean_identity.video_usernames.title" = "Video kullanıcı adlarını gizle";
+"clean_identity.video_usernames.detail" = "Akıştaki video sahibinin adını gizler.";
+"clean_identity.all_avatars.title" = "Tüm avatarları ve profil bilgilerini gizle";
+"clean_identity.all_avatars.detail" = "Arama ve Popüler LIVE dahil tüm profil resimlerini, arama ve profil ekranlarındaki kullanıcı adlarını ve profil açıklamasını gizler.";
+"clean_identity.music_disc.title" = "Müzik simgesini gizle";
+"clean_identity.music_disc.detail" = "Dönen müzik simgesini ve müzik görünümünü gizler.";
+"clean_identity.comment_usernames.title" = "Yorum kullanıcı adlarını gizle";
+"clean_identity.comment_usernames.detail" = "Yorum adlarını, içerik üreticisi adlarını ve @etiketleri gizler.";

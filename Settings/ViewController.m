@@ -7,6 +7,9 @@
 #import "InfinitokLog.h"
 #import "ContributorsViewController.h"
 #import "AppIconViewController.h"
+#import "GhostModeViewController.h"
+#import "BHIManager.h"
+#import "OfflineVideoConfiguration.h"
 #import <QuartzCore/QuartzCore.h>
 
 typedef NS_ENUM(NSInteger, InfinitokSettingsRowType) {
@@ -23,11 +26,26 @@ typedef NS_ENUM(NSInteger, InfinitokSettingsRowType) {
     InfinitokSettingsRowTypeClearDebugLog,
     InfinitokSettingsRowTypeContributorsNav,
     InfinitokSettingsRowTypeAppIconNav,
+    InfinitokSettingsRowTypeGhostModeNav,
     InfinitokSettingsRowTypeHideUIButtonMode,
     InfinitokSettingsRowTypeAction,
+    InfinitokSettingsRowTypeOfflineVideoPicker,
+    InfinitokSettingsRowTypeOpenFLEX,
 };
 
 extern void InfinitokPerformSettingsAction(NSString *action, UIViewController *presenter);
+
+@protocol InfinitokFLEXManager <NSObject>
++ (id<InfinitokFLEXManager>)sharedManager;
+- (void)showExplorer;
+@end
+
+static Class<InfinitokFLEXManager> InfinitokFLEXManagerClass(void) {
+    Class manager = NSClassFromString(@"FLEXManager");
+    if (![manager respondsToSelector:@selector(sharedManager)] ||
+        ![manager instancesRespondToSelector:@selector(showExplorer)]) return Nil;
+    return (Class<InfinitokFLEXManager>)manager;
+}
 
 @interface InfinitokSettingsRow : NSObject
 @property (nonatomic, assign) InfinitokSettingsRowType type;
@@ -372,6 +390,14 @@ static NSArray<InfinitokSettingsSection *> *InfinitokBuildSettingsSections(void)
             row.detailKey = @"extra.faster_feed_scrolling.detail";
             [rows addObject:row];
         }
+        {
+            InfinitokSettingsRow *row = [InfinitokSettingsRow new];
+            row.type = InfinitokSettingsRowTypeSwitch;
+            row.defaultsKey = @"blur_panels";
+            row.titleKey = @"extra.blur_panels.title";
+            row.detailKey = @"extra.blur_panels.detail";
+            [rows addObject:row];
+        }
         section.rows = rows;
         [sections addObject:section];
     }
@@ -382,8 +408,7 @@ static NSArray<InfinitokSettingsSection *> *InfinitokBuildSettingsSections(void)
         NSMutableArray<InfinitokSettingsRow *> *rows = [NSMutableArray array];
         {
             InfinitokSettingsRow *row = [InfinitokSettingsRow new];
-            row.type = InfinitokSettingsRowTypeSwitch;
-            row.defaultsKey = @"ghost_mode";
+            row.type = InfinitokSettingsRowTypeGhostModeNav;
             row.titleKey = @"extra.ghost_mode.title";
             row.detailKey = @"extra.ghost_mode.detail";
             [rows addObject:row];
@@ -394,6 +419,14 @@ static NSArray<InfinitokSettingsSection *> *InfinitokBuildSettingsSections(void)
             row.defaultsKey = @"hide_feed_tabs";
             row.titleKey = @"extra.hide_feed_tabs.title";
             row.detailKey = @"extra.hide_feed_tabs.detail";
+            [rows addObject:row];
+        }
+        {
+            InfinitokSettingsRow *row = [InfinitokSettingsRow new];
+            row.type = InfinitokSettingsRowTypeSwitch;
+            row.defaultsKey = @"enable_liquid_glass_tab_bar";
+            row.titleKey = @"settings.liquid_glass_tab_bar.title";
+            row.detailKey = @"settings.liquid_glass_tab_bar.detail";
             [rows addObject:row];
         }
         {
@@ -898,6 +931,17 @@ static NSArray<InfinitokSettingsSection *> *InfinitokBuildSettingsSections(void)
 
     {
         InfinitokSettingsSection *section = [InfinitokSettingsSection new];
+        section.titleKey = @"section.offline_videos";
+        InfinitokSettingsRow *row = [InfinitokSettingsRow new];
+        row.type = InfinitokSettingsRowTypeOfflineVideoPicker;
+        row.titleKey = @"settings.offline_video_picker.title";
+        row.detailKey = @"settings.offline_video_picker.detail";
+        section.rows = @[row];
+        [sections addObject:section];
+    }
+
+    {
+        InfinitokSettingsSection *section = [InfinitokSettingsSection new];
         section.titleKey = @"section.other";
         NSMutableArray<InfinitokSettingsRow *> *rows = [NSMutableArray array];
         {
@@ -970,6 +1014,52 @@ static NSArray<InfinitokSettingsSection *> *InfinitokBuildSettingsSections(void)
             InfinitokSettingsRow *row = [InfinitokSettingsRow new];
             row.type = InfinitokSettingsRowTypeContributorsNav;
             row.titleKey = @"settings.contributors.title";
+            [rows addObject:row];
+        }
+        if (InfinitokFLEXManagerClass()) {
+            InfinitokSettingsRow *row = [InfinitokSettingsRow new];
+            row.type = InfinitokSettingsRowTypeOpenFLEX;
+            row.titleKey = @"settings.open_flex.title";
+            [rows addObject:row];
+        }
+        section.rows = rows;
+        [sections addObject:section];
+    }
+
+    {
+        InfinitokSettingsSection *section = [InfinitokSettingsSection new];
+        section.titleKey = @"section.clean_identity";
+        NSMutableArray<InfinitokSettingsRow *> *rows = [NSMutableArray array];
+        {
+            InfinitokSettingsRow *row = [InfinitokSettingsRow new];
+            row.type = InfinitokSettingsRowTypeSwitch;
+            row.defaultsKey = @"cleanidentity_hide_video_usernames";
+            row.titleKey = @"clean_identity.video_usernames.title";
+            row.detailKey = @"clean_identity.video_usernames.detail";
+            [rows addObject:row];
+        }
+        {
+            InfinitokSettingsRow *row = [InfinitokSettingsRow new];
+            row.type = InfinitokSettingsRowTypeSwitch;
+            row.defaultsKey = @"cleanidentity_hide_all_avatars";
+            row.titleKey = @"clean_identity.all_avatars.title";
+            row.detailKey = @"clean_identity.all_avatars.detail";
+            [rows addObject:row];
+        }
+        {
+            InfinitokSettingsRow *row = [InfinitokSettingsRow new];
+            row.type = InfinitokSettingsRowTypeSwitch;
+            row.defaultsKey = @"cleanidentity_hide_music_disc";
+            row.titleKey = @"clean_identity.music_disc.title";
+            row.detailKey = @"clean_identity.music_disc.detail";
+            [rows addObject:row];
+        }
+        {
+            InfinitokSettingsRow *row = [InfinitokSettingsRow new];
+            row.type = InfinitokSettingsRowTypeSwitch;
+            row.defaultsKey = @"cleanidentity_hide_comment_usernames";
+            row.titleKey = @"clean_identity.comment_usernames.title";
+            row.detailKey = @"clean_identity.comment_usernames.detail";
             [rows addObject:row];
         }
         section.rows = rows;
@@ -1133,6 +1223,21 @@ static NSArray<InfinitokSettingsSection *> *InfinitokBuildSettingsSections(void)
     InfinitokSettingsRow *row = [self rowAtIndexPath:indexPath];
 
     switch (row.type) {
+        case InfinitokSettingsRowTypeOfflineVideoPicker: {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+            cell.textLabel.text = IKLocalize(row.titleKey);
+            cell.detailTextLabel.text = IKLocalize(row.detailKey);
+            cell.detailTextLabel.numberOfLines = 0;
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            return cell;
+        }
+        case InfinitokSettingsRowTypeOpenFLEX: {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            cell.textLabel.text = IKLocalize(row.titleKey);
+            cell.textLabel.textColor = self.view.tintColor;
+            return cell;
+        }
+
         case InfinitokSettingsRowTypeSwitch:
             return [self createSwitchCellWithTitle:IKLocalize(row.titleKey)
                                             Detail:IKLocalize(row.detailKey)
@@ -1203,6 +1308,7 @@ static NSArray<InfinitokSettingsSection *> *InfinitokBuildSettingsSections(void)
             return cell;
         }
 
+        case InfinitokSettingsRowTypeGhostModeNav:
         case InfinitokSettingsRowTypeAppIconNav: {
             UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
             cell.textLabel.text = IKLocalize(row.titleKey);
@@ -1271,6 +1377,25 @@ static NSArray<InfinitokSettingsSection *> *InfinitokBuildSettingsSections(void)
     InfinitokSettingsRow *row = [self rowAtIndexPath:indexPath];
 
     switch (row.type) {
+        case InfinitokSettingsRowTypeOfflineVideoPicker:
+            if (!InfinitokOpenOfflineVideoPicker(self)) {
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:IKLocalize(@"settings.offline_video_picker.unavailable")
+                                                                               message:nil
+                                                                        preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:IKLocalize(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:alert animated:YES completion:nil];
+            }
+            break;
+        case InfinitokSettingsRowTypeOpenFLEX: {
+            Class<InfinitokFLEXManager> flex = InfinitokFLEXManagerClass();
+            if (!flex) break;
+            [self dismissSettingsWithCompletion:^{
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[flex sharedManager] showExplorer];
+                });
+            }];
+            break;
+        }
         case InfinitokSettingsRowTypeRegionNav: {
             CountryTable *countryTable = [[CountryTable alloc] init];
             UINavigationController *navController = [[UINavigationController alloc] initWithRootViewController:countryTable];
@@ -1307,6 +1432,11 @@ static NSArray<InfinitokSettingsSection *> *InfinitokBuildSettingsSections(void)
             UIColor *storedColor = colorData ? [NSKeyedUnarchiver unarchivedObjectOfClass:[UIColor class] fromData:colorData error:nil] : nil;
             picker.selectedColor = storedColor ?: [UIColor systemPinkColor];
             [self presentViewController:picker animated:YES completion:nil];
+            break;
+        }
+        case InfinitokSettingsRowTypeGhostModeNav: {
+            GhostModeViewController *controller = [[GhostModeViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+            [self.navigationController pushViewController:controller animated:YES];
             break;
         }
         case InfinitokSettingsRowTypeAppIconNav: {
@@ -1512,10 +1642,17 @@ static NSArray<InfinitokSettingsSection *> *InfinitokBuildSettingsSections(void)
 }
 
 - (void)infinitokDismissSettings {
+    [self dismissSettingsWithCompletion:nil];
+}
 
+- (void)dismissSettingsWithCompletion:(void (^)(void))completion {
     self.infinitokIsDismissing = YES;
     if (self.searchController.isActive) {
         self.searchController.active = NO;
+    }
+    if (completion) {
+        [self dismissViewControllerAnimated:YES completion:completion];
+        return;
     }
     CATransition *transition = [CATransition animation];
     transition.duration = 0.3;

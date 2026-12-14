@@ -1,9 +1,13 @@
 #import "TikTokHeaders.h"
 #import "InfinitokLog.h"
+#import "Localization.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <QuartzCore/QuartzCore.h>
 #import <string.h>
+#import <limits.h>
+#import "OfflineVideoConfiguration.h"
+#import "LiquidGlassChrome.h"
 
 NSArray *jailbreakPaths;
 
@@ -113,6 +117,7 @@ static NSString *InfinitokFormattedFakeCount(NSString *userDefaultsKey) {
 }
 
 static UIViewController *InfinitokTopVC(UIViewController *vc);
+static BOOL InfinitokGlassDiagnosticsEnabled(void);
 
 static UIWindow *sInfinitokAlertWindow = nil;
 static void showConfirmationWithCancel(void (^okHandler)(void), void (^cancelHandler)(void)) {
@@ -631,6 +636,8 @@ static void InfinitokAddStoryViewCountLabel(UIViewController *controller) {
 
 %hook AppDelegate
 - (_Bool)application:(UIApplication *)application didFinishLaunchingWithOptions:(id)arg2 {
+    InfinitokInstallLiquidGlassChromeLifecycle();
+    InfinitokInstallOfflineVideoDiagnostics();
     %orig;
     if (![[NSUserDefaults standardUserDefaults] objectForKey:@"InfinitokFirstRun"]) {
         [[NSUserDefaults standardUserDefaults] setValue:@"InfinitokFirstRun" forKey:@"InfinitokFirstRun"];
@@ -679,18 +686,6 @@ static BOOL InfinitokFavoritesUnlocked = NO;
 
 %hook AWEPlayInteractionProgressManager
 - (BOOL)isShowStableProgressSlider {
-    if ([BHIManager persistentProgressSlider]) {
-        return YES;
-    }
-    return %orig;
-}
-- (BOOL)progressBarDraggable {
-    if ([BHIManager persistentProgressSlider]) {
-        return YES;
-    }
-    return %orig;
-}
-- (BOOL)progressBarVisible {
     if ([BHIManager persistentProgressSlider]) {
         return YES;
     }
@@ -1085,15 +1080,21 @@ static BOOL InfinitokSaveAllowedForView(UIView *v) {
     return YES;
 }
 
+extern void CleanIdentityRefreshGlobalAvatar(UIView *view);
+
 %hook BDImageView
 - (void)layoutSubviews {
     %orig;
+    CleanIdentityRefreshGlobalAvatar((UIView *)self);
     if ([BHIManager profileSave] || [BHIManager saveCommentMedia] || [BHIManager saveDMMedia]) {
         if (!InfinitokSaveAllowedForView(self)) return;
         [self addHandleLongPress];
     }
 }
 %new - (void)addHandleLongPress {
+    static char kInfinitokMediaLongPressKey;
+    if (objc_getAssociatedObject(self, &kInfinitokMediaLongPressKey)) return;
+    objc_setAssociatedObject(self, &kInfinitokMediaLongPressKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
     longPress.minimumPressDuration = 0.3;
 
@@ -1191,6 +1192,20 @@ static BOOL InfinitokSaveAllowedForView(UIView *v) {
     [sheet addAction:[UIAlertAction actionWithTitle:@"Copy" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         [[UIPasteboard generalPasteboard] setString:copyText];
     }]];
+
+    if ([BHIManager profileCopy]) {
+        Class profileClass = %c(TTKProfileOtherViewController);
+        UIViewController *controller = [self yy_viewController];
+        while (controller && ![controller isKindOfClass:profileClass]) {
+            controller = controller.parentViewController;
+        }
+        NSString *userID = [((TTKProfileOtherViewController *)controller).user userID];
+        if (userID.length) {
+            [sheet addAction:[UIAlertAction actionWithTitle:IKLocalize(@"ghost.copy_user_id") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                UIPasteboard.generalPasteboard.string = userID;
+            }]];
+        }
+    }
 
     if ([BHIManager translateComments]) {
         [sheet addAction:[UIAlertAction actionWithTitle:@"Translate" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
@@ -1451,17 +1466,6 @@ static BOOL InfinitokTryRedirectToSafari(id viewController) {
 }
 %end
 
-%hook SparkWebViewController
-- (void)viewWillAppear:(BOOL)animated {
-    if ([BHIManager alwaysOpenSafari]) {
-        ITDebug("safari", @"SparkWebViewController viewWillAppear — class=%@", NSStringFromClass([(id)self class]));
-        if (InfinitokTryRedirectToSafari(self)) {
-            return;
-        }
-    }
-    %orig;
-}
-%end
 
 static NSURL *InfinitokExtractSafariURLFromRouterString(NSString *routerURLString) {
     if (![routerURLString isKindOfClass:[NSString class]]) {
@@ -1505,14 +1509,6 @@ static NSURL *InfinitokExtractSafariURLFromRouterString(NSString *routerURLStrin
 }
 %end
 
-%hook AWEWebViewController
-- (void)viewWillAppear:(BOOL)animated {
-    if ([BHIManager alwaysOpenSafari] && InfinitokTryRedirectToSafari(self)) {
-        return;
-    }
-    %orig;
-}
-%end
 
 static const unsigned int kInfinitokMaxSelectorScanPatches = 25;
 
@@ -1592,6 +1588,154 @@ static void InfinitokForceBioLinkSafariRedirect(void) {
         return;
     }
     InfinitokTryRedirectToSafari(self);
+}
+%end
+
+
+#pragma mark - Blurred video behind menus
+
+static const void *kInfinitokBlurOverlayKey = &kInfinitokBlurOverlayKey;
+
+// Panels that make TikTok shrink the video. Matched by class-name fragment so it keeps working across versions.
+// Turn on Debug Logging to see the class names of any panel that is not matched ([blurpanel] tag), then add a fragment here.
+static BOOL InfinitokIsBlurPanelController(UIViewController *vc) {
+    NSString *name = NSStringFromClass([vc class]);
+    if (!([name hasPrefix:@"TTK"] || [name hasPrefix:@"AWE"] || [name hasPrefix:@"TUX"])) return NO;
+    static NSArray<NSString *> *fragments;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fragments = @[@"CommentPanel", @"SharePanel", @"ShareViewController", @"ShareContainer",
+                      @"ActionSheet", @"ReportPanel", @"MorePanel", @"PanelViewController"];
+    });
+    for (NSString *f in fragments) {
+        if ([name rangeOfString:f].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+static UIWindow *InfinitokBlurHostWindow(UIViewController *vc) {
+    if (vc.view.window) return vc.view.window;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (w.isKeyWindow) return w;
+        }
+    }
+    return nil;
+}
+
+static UIBlurEffectStyle InfinitokBlurEffectStyle(void) {
+    NSString *style = [BHIManager blurPanelStyle];
+    if ([style isEqualToString:@"light"]) return UIBlurEffectStyleLight;
+    if ([style isEqualToString:@"system"]) return UIBlurEffectStyleSystemMaterial;
+    return UIBlurEffectStyleDark;
+}
+
+static void InfinitokInstallBlurOverlay(UIViewController *vc) {
+    if (objc_getAssociatedObject(vc, kInfinitokBlurOverlayKey)) return;
+    UIView *host = vc.view.superview;
+    UIWindow *window = InfinitokBlurHostWindow(vc);
+    if (!host || !window) {
+        ITDebug("blurpanel", @"no host/window for %@", NSStringFromClass([vc class]));
+        return;
+    }
+
+    // Capture the full-size video before TikTok starts shrinking it. The panel's own view is hidden for the capture.
+    BOOL wasHidden = vc.view.hidden;
+    vc.view.hidden = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:window.bounds];
+    UIImage *snapshot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:NO];
+    }];
+    vc.view.hidden = wasHidden;
+    if (!snapshot) return;
+
+    UIView *overlay = [[UIView alloc] initWithFrame:[host convertRect:window.bounds fromView:window]];
+    overlay.userInteractionEnabled = NO;
+    overlay.clipsToBounds = YES;
+    overlay.alpha = 0;
+
+    UIImageView *image = [[UIImageView alloc] initWithFrame:overlay.bounds];
+    image.image = snapshot;
+    image.contentMode = UIViewContentModeScaleAspectFill;
+    image.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [overlay addSubview:image];
+
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:InfinitokBlurEffectStyle()]];
+    blur.frame = overlay.bounds;
+    blur.alpha = [BHIManager blurPanelIntensity];
+    blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [overlay addSubview:blur];
+
+    CGFloat dim = [BHIManager blurPanelDim];
+    if (dim > 0) {
+        UIView *dimView = [[UIView alloc] initWithFrame:overlay.bounds];
+        dimView.backgroundColor = [UIColor colorWithWhite:0 alpha:dim];
+        dimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [overlay addSubview:dimView];
+    }
+
+    [host insertSubview:overlay belowSubview:vc.view];
+    objc_setAssociatedObject(vc, kInfinitokBlurOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [UIView animateWithDuration:0.2 animations:^{ overlay.alpha = 1; }];
+    ITDebug("blurpanel", @"blur overlay installed behind %@", NSStringFromClass([vc class]));
+}
+
+static void InfinitokRemoveBlurOverlay(UIViewController *vc) {
+    UIView *overlay = objc_getAssociatedObject(vc, kInfinitokBlurOverlayKey);
+    if (!overlay) return;
+    objc_setAssociatedObject(vc, kInfinitokBlurOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [UIView animateWithDuration:0.2 animations:^{ overlay.alpha = 0; } completion:^(BOOL finished) {
+        [overlay removeFromSuperview];
+    }];
+}
+
+// Debug: dumps big or transformed views so the video container that shrinks can be identified from the log.
+static void InfinitokDumpViewTree(UIView *v, NSInteger depth, NSInteger *budget, NSString *label) {
+    if (*budget <= 0 || depth > 14) return;
+    BOOL big = v.bounds.size.width >= 120 && v.bounds.size.height >= 120;
+    BOOL xf = !CGAffineTransformIsIdentity(v.transform);
+    if (big || xf) {
+        (*budget)--;
+        NSString *indent = [@"" stringByPaddingToLength:depth * 2 withString:@" " startingAtIndex:0];
+        ITLog("viewtree", @"%@ %@%@ frame=%@%@%@", label, indent, NSStringFromClass([v class]),
+              NSStringFromCGRect(v.frame), xf ? [NSString stringWithFormat:@" TRANSFORM=%@", NSStringFromCGAffineTransform(v.transform)] : @"",
+              v.hidden ? @" hidden" : @"");
+    }
+    for (UIView *sub in v.subviews) InfinitokDumpViewTree(sub, depth + 1, budget, label);
+}
+
+static void InfinitokDumpWindowTree(UIWindow *w, NSString *label) {
+    NSInteger budget = 400;
+    ITLog("viewtree", @"===== %@ =====", label);
+    InfinitokDumpViewTree(w, 0, &budget, label);
+}
+
+%hook UIViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    NSString *name = NSStringFromClass([self class]);
+    BOOL tiktokClass = [name hasPrefix:@"TTK"] || [name hasPrefix:@"AWE"] || [name hasPrefix:@"TUX"];
+    BOOL matched = tiktokClass && InfinitokIsBlurPanelController(self);
+    BOOL candidate = tiktokClass && ([name rangeOfString:@"Panel"].location != NSNotFound || [name rangeOfString:@"Share"].location != NSNotFound
+                                      || [name rangeOfString:@"Sheet"].location != NSNotFound);
+    if (InfinitokDebugLoggingEnabled() && (matched || candidate)) {
+        ITLog("blurpanel", @"panel appearing: %@ (matched=%d)", name, matched);
+        UIWindow *w = InfinitokBlurHostWindow(self);
+        if (w) {
+            NSString *tag = [NSString stringWithFormat:@"%@", name];
+            InfinitokDumpWindowTree(w, [@"BEFORE " stringByAppendingString:tag]);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                InfinitokDumpWindowTree(w, [@"AFTER " stringByAppendingString:tag]);
+            });
+        }
+    }
+    if (![BHIManager blurPanels]) return;
+    if (matched) InfinitokInstallBlurOverlay(self);
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    InfinitokRemoveBlurOverlay(self);
 }
 %end
 
@@ -1747,46 +1891,16 @@ static NSString *InfinitokRegionCode(NSString *api, NSString *orig, BOOL lowerca
 }
 %end
 
-%hook TTKPassportAppStoreRegionModel
+%hook TTKStoreRegionModel
 - (id)storeRegion {
-    if ([BHIManager regionChangingEnabled]) {
-        if ([BHIManager selectedRegion]) {
-            NSDictionary *selectedRegion = [BHIManager selectedRegion];
-            return [selectedRegion[@"code"] lowercaseString];
-        }
-        return %orig;
-    }
+    NSDictionary *selectedRegion = [BHIManager regionChangingEnabled] ? [BHIManager selectedRegion] : nil;
+    if (selectedRegion[@"code"]) return [selectedRegion[@"code"] lowercaseString];
     return %orig;
 }
-- (void)setStoreRegion:(id)arg1 {
-    if ([BHIManager regionChangingEnabled]) {
-        if ([BHIManager selectedRegion]) {
-            NSDictionary *selectedRegion = [BHIManager selectedRegion];
-            return %orig([selectedRegion[@"code"] lowercaseString]);
-        }
-        return %orig(arg1);
-    }
-    return %orig(arg1);
-}
-- (void)setLocalizedCountryName:(id)arg1 {
-    if ([BHIManager regionChangingEnabled]) {
-        if ([BHIManager selectedRegion]) {
-            NSDictionary *selectedRegion = [BHIManager selectedRegion];
-            return %orig(selectedRegion[@"name"]);
-        }
-        return %orig(arg1);
-    }
-    return %orig(arg1);
-}
-- (id)localizedCountryName {
-    if ([BHIManager regionChangingEnabled]) {
-        if ([BHIManager selectedRegion]) {
-            NSDictionary *selectedRegion = [BHIManager selectedRegion];
-            return selectedRegion[@"name"];
-        }
-        return %orig;
-    }
-    return %orig;
+- (void)setStoreRegion:(id)region {
+    NSDictionary *selectedRegion = [BHIManager regionChangingEnabled] ? [BHIManager selectedRegion] : nil;
+    if (selectedRegion[@"code"]) return %orig([selectedRegion[@"code"] lowercaseString]);
+    %orig(region);
 }
 %end
 
@@ -1802,16 +1916,6 @@ static NSString *InfinitokRegionCode(NSString *api, NSString *orig, BOOL lowerca
     return %orig;
 }
 - (id)storeRegionFromCache {
- if ([BHIManager regionChangingEnabled]) {
-        if ([BHIManager selectedRegion]) {
-            NSDictionary *selectedRegion = [BHIManager selectedRegion];
-            return [selectedRegion[@"code"] lowercaseString];
-        }
-        return %orig;
-    }
-    return %orig;
-}
-- (id)storeRegionFromTTNetNotification:(id)arg1 {
  if ([BHIManager regionChangingEnabled]) {
         if ([BHIManager selectedRegion]) {
             NSDictionary *selectedRegion = [BHIManager selectedRegion];
@@ -1948,7 +2052,7 @@ static BOOL InfinitokModelLooksLikeAd(id model) {
     if (!model) {
         return NO;
     }
-    NSArray<NSString *> *adFlagSelectors = @[@"isAds", @"isAd", @"isAdItem", @"isAdsOrPseudoAds", @"isPromoted"];
+    NSArray<NSString *> *adFlagSelectors = @[@"isAds", @"isAdsOrPseudoAds", @"isCPCAd", @"isBiddingAdVideo", @"isNoAccountAd"];
     for (NSString *selectorName in adFlagSelectors) {
         SEL selector = NSSelectorFromString(selectorName);
         if (![model respondsToSelector:selector]) {
@@ -1982,10 +2086,10 @@ static BOOL InfinitokModelLooksLikeAd(id model) {
 }
 
 - (BOOL)progressBarDraggable {
-    return [BHIManager progressBar] || %orig;
+    return [BHIManager progressBar] || [BHIManager persistentProgressSlider] || %orig;
 }
 - (BOOL)progressBarVisible {
-    return [BHIManager progressBar] || %orig;
+    return [BHIManager progressBar] || [BHIManager persistentProgressSlider] || %orig;
 }
 - (void)live_callInitWithDictyCategoryMethod:(id)arg1 {
     if (![BHIManager disableLive]) {
@@ -2018,33 +2122,94 @@ static BOOL InfinitokModelLooksLikeAd(id model) {
 }
 %end
 
-%hook AWEAwemeDetailAdController
-- (id)adModel {
-    return [BHIManager hideAds] ? nil : %orig;
+// Ad hooks below were checked against MusicallyCore 48.1.0 (build 481032): each class and selector
+// exists there with the BOOL/void signature used. Polarity is taken from the selector names; the
+// fixed return value is NO ("do not show / do not insert"). Not yet observed running in the app.
+// Replaced hooks that did not exist in that build: AWEAwemeDetailAdController, AWEDetailAdController,
+// AWEProfileAdController, TTKAdDetailController (classes absent) and -[AWEFeedAdController adModel]
+// (class has only three class methods, no adModel).
+
+%hook AWEAwesomeSplashManager
+- (BOOL)shouldShowAwesomeSplash {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+- (BOOL)hasAwesomeSplash {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+- (BOOL)canShowSplashWithTabType:(NSInteger)arg1 {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+- (BOOL)canShowSplashModelWithSplashID:(id)arg1 {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+- (BOOL)likelyShowSplashInColdLaunch {
+    return [BHIManager hideAds] ? NO : %orig;
 }
 %end
 
-%hook AWEDetailAdController
-- (id)adModel {
-    return [BHIManager hideAds] ? nil : %orig;
+%hook BDASplashManager
+- (BOOL)shouldShowSplashAccordingToUDP {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+- (BOOL)shouldShowSplashAccordingToUDPAndPreloadData:(id)arg1 {
+    return [BHIManager hideAds] ? NO : %orig;
 }
 %end
 
-%hook AWEFeedAdController
-- (id)adModel {
-    return [BHIManager hideAds] ? nil : %orig;
+%hook TTAdSplashUDPManager
+- (BOOL)shouldShowAdWithUDPResult {
+    return [BHIManager hideAds] ? NO : %orig;
 }
 %end
 
-%hook AWEProfileAdController
-- (id)adModel {
-    return [BHIManager hideAds] ? nil : %orig;
+%hook TTKSplashSDKi18NNewAdapter
+- (BOOL)canShowSplashModel:(id)arg1 {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+- (BOOL)isAwesomeSplashModelValid:(id)arg1 {
+    return [BHIManager hideAds] ? NO : %orig;
 }
 %end
 
-%hook TTKAdDetailController
-- (id)adModel {
-    return [BHIManager hideAds] ? nil : %orig;
+%hook TTKCommerceProfileAdDataHelper
+- (BOOL)shouldAddAd:(id)arg1 {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+%end
+
+%hook TTKFeedDetailCommerceComponent
+- (BOOL)shouldAddAdInProfile {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+%end
+
+%hook TTKCommentAdsCellComponent
+- (BOOL)hasValidAdsCell {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+%end
+
+%hook AWECommentListHeaderView
+- (BOOL)shouldShowAdAnoleSlotView {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+%end
+
+%hook TTKCommentADGuideViewComponent
+- (BOOL)shouldShowAdCommmetGuide:(id)arg1 {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+- (BOOL)shouldShowAdCommmetGuideAtIndexPath:(id)arg1 tableView:(id)arg2 {
+    return [BHIManager hideAds] ? NO : %orig;
+}
+%end
+
+%hook TTKCommerceInteractionMidRollLongVideoManager
+- (void)requestMidRollAd {
+    if ([BHIManager hideAds]) {
+        return;
+    }
+    %orig;
 }
 %end
 
@@ -2092,31 +2257,6 @@ static BOOL InfinitokModelLooksLikeAd(id model) {
 
 %end
 
-%hook AWEPlayVideoPlayerController
-- (void)playerWillLoopPlaying:(id)arg1 {
-    if ([BHIManager autoPlay]) {
-        AWENewFeedTableViewController *feed = InfinitokFindFeedController(self.container);
-        if (feed) {
-            [feed scrollToNextVideo];
-            return;
-        }
-    }
-    %orig;
-}
-- (BOOL)loop {
-    if ([BHIManager stopPlay]) {
-        return 0;
-    }
-    return %orig;
-}
-- (void)setLoop:(BOOL)arg1 {
-    if ([BHIManager stopPlay]) {
-        %orig(0);
-    }else {
-        %orig;
-    }
-}
-%end
 
 %hook TTKMediaVideoPlayerController
 - (void)playerWillLoopPlaying:(id)arg1 {
@@ -2372,25 +2512,15 @@ static BOOL InfinitokShouldFakeStats(id component) {
 }
 %end
 
-%hook TTKProfileHomeViewController
-- (void)tableView:(UITableView *)tableView willDisplayHeaderView:(UIView *)headerView forSection:(NSInteger)section {
-    %orig;
-    if ([BHIManager fakeChangesEnabled] || [BHIManager fakeVerified]) {
-        [headerView setNeedsLayout];
-        [headerView layoutIfNeeded];
-    }
+%hook TTKStoreRegionManager
+- (id)storeRegionFromTTNetNotification:(id)notification {
+    NSDictionary *selectedRegion = [BHIManager regionChangingEnabled] ? [BHIManager selectedRegion] : nil;
+    if (selectedRegion[@"code"]) return [selectedRegion[@"code"] lowercaseString];
+    return %orig;
 }
 %end
 
-%hook TTKProfileRootView
-- (void)tableView:(UITableView *)tableView willDisplayHeaderView:(UIView *)headerView forSection:(NSInteger)section {
-    %orig;
-    if ([BHIManager fakeChangesEnabled] || [BHIManager fakeVerified]) {
-        [headerView setNeedsLayout];
-        [headerView layoutIfNeeded];
-    }
-}
-%end
+
 
 %hook AWEFeedVideoButton
 
@@ -2400,7 +2530,18 @@ static BOOL InfinitokShouldFakeStats(id component) {
     BOOL currentlyLiked = isLikeButton && [iconName rangeOfString:@"Red" options:NSCaseInsensitiveSearch].location != NSNotFound;
     ITDebug("like", @"AWEFeedVideoButton tapped — imageNameString=%@ isLikeButton=%@ currentlyLiked=%@ likeConfirmation=%@",
             iconName, isLikeButton ? @"YES" : @"NO", currentlyLiked ? @"YES" : @"NO", [BHIManager likeConfirmation] ? @"YES" : @"NO");
-    if ([BHIManager likeConfirmation] && isLikeButton && !currentlyLiked) {
+    BOOL isFavoriteButton = iconName.length > 0 && !isLikeButton &&
+        ([iconName rangeOfString:@"Collect" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+         [iconName rangeOfString:@"Favorite" options:NSCaseInsensitiveSearch].location != NSNotFound);
+    BOOL favoriteSelected = ((UIControl *)self).selected;
+    if ([BHIManager confirmFavorite] && isFavoriteButton && !favoriteSelected) {
+        __weak __typeof(self) weakFav = self;
+        showConfirmation(^{
+            __typeof(self) strongFav = weakFav;
+            if (!strongFav || !strongFav.window) return;
+            %orig;
+        });
+    } else if ([BHIManager likeConfirmation] && isLikeButton && !currentlyLiked) {
 
         __weak __typeof(self) weakSelf = self;
         showConfirmation(^{
@@ -2417,24 +2558,6 @@ static BOOL InfinitokShouldFakeStats(id component) {
 }
 %end
 
-%hook AWECollectionButton
-- (void)_onTouchUpInside {
-    BOOL selected = ((UIControl *)self).selected;
-    ITDebug("like", @"AWECollectionButton tapped — selected=%@ confirmFavorite=%@", selected ? @"YES" : @"NO", [BHIManager confirmFavorite] ? @"YES" : @"NO");
-    if ([BHIManager confirmFavorite] && !selected) {
-        __weak __typeof(self) weakSelf = self;
-        showConfirmation(^{
-            __typeof(self) strongSelf = weakSelf;
-            if (!strongSelf || !((UIView *)strongSelf).window) {
-                return;
-            }
-            %orig;
-        });
-    } else {
-        %orig;
-    }
-}
-%end
 
 %hook TTKFeedInteractionLikeManager
 - (void)doubleTapLikeWithAnimation:(id)arg1 {
@@ -2578,68 +2701,56 @@ static BOOL InfinitokShouldFakeStats(id component) {
 }
 %end
 
-%hook AWEPlayInteractionDescriptionElement
-- (void)layoutSubviews {
+// 48.1.0 renders the feed rail items as TTKCViewComponent elements (no
+// UIView subclassing), so the visibility switches are applied to the element's
+// own view whenever the shared base class mounts or displays it.
+static BOOL InfinitokElementShouldHide(id element) {
+    static NSDictionary<NSString *, BOOL (^)(void)> *rules;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        rules = @{
+            @"AWEPlayInteractionDescriptionElement": ^BOOL{ return [BHIManager hideCaption]; },
+            @"AWEPlayInteractionCommentElement": ^BOOL{ return [BHIManager hideCommentsButton]; },
+            @"TTKPlayInteractionLikeElement": ^BOOL{ return [BHIManager hideLikesButton]; },
+            @"AWEPlayInteractionMusicElement": ^BOOL{ return [BHIManager hideMusic]; },
+            @"AWEPlayInteractionMusicInfoElement": ^BOOL{ return [BHIManager hideMusic]; },
+            @"AWEPlayInteractionShareElement": ^BOOL{ return [BHIManager hideShareButton]; },
+            @"AWEPlayInteractionDummyDownloadBarElement": ^BOOL{ return [BHIManager hideDownloadButtonNative]; },
+            @"TTKFeedRightTakoElement": ^BOOL{ return [BHIManager hideTakoButton]; },
+        };
+    });
+    BOOL (^rule)(void) = rules[NSStringFromClass([element class])];
+    return rule && rule();
+}
+static void InfinitokApplyElementVisibility(id element) {
+    if (!InfinitokElementShouldHide(element)) return;
+    if (![element respondsToSelector:@selector(viewIfLoaded)]) return;
+    UIView *view = [element performSelector:@selector(viewIfLoaded)];
+    if ([view isKindOfClass:[UIView class]] && !view.hidden) view.hidden = YES;
+}
+%hook TTKFeedInteractionViewElement
+- (void)mountView {
     %orig;
-    if ([BHIManager hideCaption]) {
-        self.hidden = YES;
-    }
+    InfinitokApplyElementVisibility(self);
+}
+- (void)mountViewDirectly {
+    %orig;
+    InfinitokApplyElementVisibility(self);
+}
+- (void)containerWillDisplay {
+    %orig;
+    InfinitokApplyElementVisibility(self);
+}
+- (void)setElementViewHidden:(BOOL)hidden withContext:(id)context {
+    %orig(InfinitokElementShouldHide(self) ? YES : hidden, context);
 }
 %end
-%hook AWEPlayInteractionCommentElement
-- (void)layoutSubviews {
-    %orig;
-    if ([BHIManager hideCommentsButton]) {
-        self.hidden = YES;
-    }
-}
-%end
-%hook AWEPlayInteractionLikeElement
-- (void)layoutSubviews {
-    %orig;
-    if ([BHIManager hideLikesButton]) {
-        self.hidden = YES;
-    }
-}
-%end
-%hook AWEPlayInteractionMusicElement
-- (void)layoutSubviews {
-    %orig;
-    if ([BHIManager hideMusic]) {
-        self.hidden = YES;
-    }
-}
-%end
-%hook AWEPlayInteractionMusicInfoElement
-- (void)layoutSubviews {
-    %orig;
-    if ([BHIManager hideMusic]) {
-        self.hidden = YES;
-    }
-}
-%end
-%hook AWEPlayInteractionShareElement
-- (void)layoutSubviews {
-    %orig;
-    if ([BHIManager hideShareButton]) {
-        self.hidden = YES;
-    }
-}
-%end
+
 %hook TTKSearchEntranceButton
 - (void)layoutSubviews {
     %orig;
     if ([BHIManager hideSearchButton]) {
         self.hidden = YES;
-    }
-}
-%end
-
-%hook AWEPlayInteractionDummyDownloadBarElement
-- (void)layoutSubviews {
-    %orig;
-    if ([BHIManager hideDownloadButtonNative]) {
-        ((UIView *)self).hidden = YES;
     }
 }
 %end
@@ -2664,26 +2775,20 @@ static const void *InfinitokAIGCSkipHandledKey(void) {
     return &key;
 }
 %hook AWEPlayInteractionAIGCLabelElement
-- (void)layoutSubviews {
+- (void)applyAIGCLabelDisplayWithModel:(id)model {
     %orig;
-    UIView *thisView = (UIView *)self;
-    if (!thisView.hidden && thisView.superview) {
-
-        if ([BHIManager hideAIVideos] && ![objc_getAssociatedObject(self, InfinitokAIGCSkipHandledKey()) boolValue]) {
-            UIResponder *responder = thisView;
-            while ((responder = [responder nextResponder])) {
-                if ([responder isKindOfClass:%c(AWENewFeedTableViewController)]) {
-                    objc_setAssociatedObject(self, InfinitokAIGCSkipHandledKey(), @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    AWENewFeedTableViewController *rootVC = (AWENewFeedTableViewController *)responder;
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        [rootVC scrollToNextVideo];
-                    });
-                    break;
-                }
-            }
+    if (![BHIManager hideAIVideos] || !model || ![self shouldShowAIGCLabelWithModel:model]) return;
+    if (objc_getAssociatedObject(self, InfinitokAIGCSkipHandledKey()) == model) return;
+    UIResponder *responder = [self respondsToSelector:@selector(viewIfLoaded)] ? [self performSelector:@selector(viewIfLoaded)] : nil;
+    while ((responder = [responder nextResponder])) {
+        if ([responder isKindOfClass:%c(AWENewFeedTableViewController)]) {
+            objc_setAssociatedObject(self, InfinitokAIGCSkipHandledKey(), model, OBJC_ASSOCIATION_ASSIGN);
+            AWENewFeedTableViewController *rootVC = (AWENewFeedTableViewController *)responder;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [rootVC scrollToNextVideo];
+            });
+            break;
         }
-    } else {
-        objc_setAssociatedObject(self, InfinitokAIGCSkipHandledKey(), @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 %end
@@ -2803,24 +2908,6 @@ static const void *InfinitokAIGCSkipHandledKey(void) {
     return %orig;
 }
 %end
-%hook AWEPlayVideoPlayerController
-- (void)containerDidFullyDisplayWithReason:(NSInteger)arg1 {
-    if ([[[self container] parentViewController] isKindOfClass:%c(AWENewFeedTableViewController)] && ([BHIManager skipRecommendations] || [BHIManager hideAIVideos])) {
-        AWENewFeedTableViewController *rootVC = [[self container] parentViewController];
-        AWEAwemeModel *currentModel = [rootVC currentAweme];
-        if ([BHIManager skipRecommendations] && [currentModel isUserRecommendBigCard]) {
-            [rootVC scrollToNextVideo];
-        } else if ([BHIManager hideAIVideos] && [currentModel aigcLabelType] != 0) {
-
-            [rootVC scrollToNextVideo];
-        } else {
-            %orig;
-        }
-    }else {
-        %orig;
-    }
-}
-%end
 %hook AWEProfileEditTextViewController
 - (NSInteger)maxTextLength {
     if ([BHIManager extendedBio]) {
@@ -2914,15 +3001,6 @@ static UIView *InfinitokLiveAuthorView(UIView *start) {
             [subview layoutIfNeeded];
         }
     }
-}
-%end
-%hook TIKTOKProfileHeaderView
-- (id)initWithFrame:(CGRect)arg1 {
-    self = %orig;
-    if ([BHIManager profileCopy]) {
-        [self addHandleLongPress];
-    }
-    return self;
 }
 %end
 
@@ -3836,72 +3914,162 @@ static UIMenu *InfinitokPhotoDownloadMenu(AWEAwemeBaseViewController *rootVC, id
 }
 %end
 
-%hook TTKProfileViewsVisitor
-- (void)reportProfileView {
-    if ([BHIManager visitProfilesPrivately]) {
+static id InfinitokGhostField(id object, NSString *key) {
+    if ([object isKindOfClass:[NSDictionary class]]) return object[key];
+    if ([object isKindOfClass:[NSString class]] || [object isKindOfClass:[NSNumber class]]) return nil;
+    @try {
+        return [object valueForKey:key];
+    } @catch (__unused NSException *exception) {
+        return nil;
+    }
+}
+
+static NSString *InfinitokGhostID(id value) {
+    if ([value isKindOfClass:[NSString class]]) return value;
+    if ([value isKindOfClass:[NSNumber class]]) return [value stringValue];
+    return nil;
+}
+
+static NSString *InfinitokGhostFirstID(id object, NSArray<NSString *> *keys) {
+    for (NSString *key in keys) {
+        NSString *identifier = InfinitokGhostID(InfinitokGhostField(object, key));
+        if (identifier.length) return identifier;
+    }
+    return nil;
+}
+
+static NSString *InfinitokGhostStoryAuthorID(id story) {
+    NSString *authorID = InfinitokGhostFirstID(story, @[@"authorID", @"authorId", @"authorUID", @"authorUid", @"userID", @"uid"]);
+    if (authorID.length) return authorID;
+    return InfinitokGhostFirstID(InfinitokGhostField(story, @"author"), @[@"userID", @"uid"]);
+}
+
+static NSString *InfinitokGhostProfileUserID(id visitor) {
+    NSString *userID = InfinitokGhostFirstID(visitor, @[@"targetUserID", @"targetUserId", @"viewedUserID", @"userID", @"uid"]);
+    if (userID.length) return userID;
+    for (NSString *key in @[@"targetUser", @"user", @"userModel", @"profileContext", @"context"]) {
+        userID = InfinitokGhostFirstID(InfinitokGhostField(visitor, key), @[@"targetUserID", @"userID", @"uid"]);
+        if (userID.length) return userID;
+    }
+    return nil;
+}
+
+static NSString *InfinitokGhostChatPeerID(id conversation, NSUInteger depth) {
+    if (!conversation || depth == 0) return nil;
+    NSString *peerID = InfinitokGhostFirstID(conversation, @[@"peerUserID", @"peerUserId", @"peerUID", @"peerUid", @"otherUserID", @"otherUserId", @"toUserID", @"toUid"]);
+    if (peerID.length) return peerID;
+
+    NSString *conversationID = InfinitokGhostID(conversation) ?: InfinitokGhostFirstID(conversation, @[@"conversationID", @"conversationId", @"conversationIdentifier", @"conversation_id"]);
+    NSArray<NSString *> *parts = [conversationID componentsSeparatedByString:@":"];
+    // TikTok IM uses 0:1:<participant>:<participant> for one-to-one chats.
+    if (parts.count == 4 && [parts[0] isEqualToString:@"0"] && [parts[1] isEqualToString:@"1"]) {
+        NSString *currentID = InfinitokGhostFirstID([%c(AWEUser) currentUser], @[@"userID", @"uid"]);
+        if ([parts[2] isEqualToString:currentID]) return parts[3];
+        if ([parts[3] isEqualToString:currentID]) return parts[2];
+    }
+    for (NSString *key in @[@"conversation", @"conversationModel", @"message", @"entry"]) {
+        peerID = InfinitokGhostChatPeerID(InfinitokGhostField(conversation, key), depth - 1);
+        if (peerID.length) return peerID;
+    }
+    return nil;
+}
+
+static BOOL InfinitokGhostHasExclusions(InfinitokGhostFeature feature) {
+    return [BHIManager ghostFeatureEnabled:feature] && [BHIManager ghostExcludedUserIDs].count > 0;
+}
+
+static NSString *InfinitokGhostScopeKey(InfinitokGhostFeature feature) {
+    return [NSString stringWithFormat:@"Infinitok.ghost.target.%ld", (long)feature];
+}
+
+static BOOL InfinitokGhostAllowsTarget(InfinitokGhostFeature feature, NSString *userID) {
+    // An explicitly identified recipient takes precedence over a surrounding call.
+    NSString *target = userID.length ? userID : NSThread.currentThread.threadDictionary[InfinitokGhostScopeKey(feature)];
+    return [BHIManager isGhostUserExcluded:target];
+}
+
+static void InfinitokGhostWithTarget(InfinitokGhostFeature feature, NSString *userID, void (^invoke)(void)) {
+    if (!userID.length) {
+        invoke();
         return;
     }
-    %orig;
+    NSMutableDictionary *context = NSThread.currentThread.threadDictionary;
+    NSString *key = InfinitokGhostScopeKey(feature);
+    NSString *previous = context[key];
+    context[key] = userID;
+    @try {
+        invoke();
+    } @finally {
+        context[key] = previous;
+    }
+}
+
+static void InfinitokGhostReport(InfinitokGhostFeature feature, NSString *userID, void (^invoke)(void)) {
+    if (![BHIManager ghostFeatureEnabled:feature]) {
+        invoke();
+    } else if (InfinitokGhostAllowsTarget(feature, userID)) {
+        InfinitokGhostWithTarget(feature, userID, invoke);
+    }
+}
+
+%hook TTKProfileOtherViewController
+- (void)viewDidAppear:(BOOL)animated {
+    NSString *userID = InfinitokGhostHasExclusions(InfinitokGhostProfileViews)
+        ? InfinitokGhostProfileUserID(self) : nil;
+    InfinitokGhostWithTarget(InfinitokGhostProfileViews, userID, ^{ %orig; });
+}
+%end
+
+%hook TTKProfileViewsVisitor
+- (void)reportProfileView {
+    NSString *userID = InfinitokGhostHasExclusions(InfinitokGhostProfileViews)
+        ? InfinitokGhostProfileUserID(self) : nil;
+    InfinitokGhostReport(InfinitokGhostProfileViews, userID, ^{ %orig; });
 }
 %end
 
 %hook TTKStoryNetworkService
 + (void)reportStoryViewedWithStoryID:(NSString *)storyID uid:(NSString *)uid completion:(id)completion {
-    if ([BHIManager watchStoriesAnonymously]) {
-        return;
-    }
-    %orig;
+    InfinitokGhostReport(InfinitokGhostStoryViews, InfinitokGhostID(uid), ^{ %orig; });
 }
 + (void)reportStoryViewedWithStoryID:(NSString *)storyID uid:(NSString *)uid unlocked:(BOOL)unlocked completion:(id)completion {
-    if ([BHIManager watchStoriesAnonymously]) {
-        return;
-    }
-    %orig;
+    InfinitokGhostReport(InfinitokGhostStoryViews, InfinitokGhostID(uid), ^{ %orig; });
 }
 %end
 
 %hook TTKStoryMarkReadService
-- (void)markAsRead:(id)arg1 {
-    if ([BHIManager watchStoriesAnonymously]) {
-        return;
-    }
-    %orig;
+- (void)markAsRead:(id)story {
+    NSString *authorID = InfinitokGhostHasExclusions(InfinitokGhostStoryViews)
+        ? InfinitokGhostStoryAuthorID(story) : nil;
+    InfinitokGhostReport(InfinitokGhostStoryViews, authorID, ^{ %orig; });
 }
 %end
 
-%hook TIMMessageMarkAsReadOperator
-- (void)markAsRead:(id)arg1 {
-    if ([BHIManager readChatsAnonymously]) {
-        return;
-    }
-    %orig;
-}
-%end
 
 %hook AWEIMMessageReadComponent
 - (void)p_markReadSyncToServerWithMessage:(id)message {
-    if ([BHIManager readChatsAnonymously]) {
-        return;
+    NSString *peerID = nil;
+    if (InfinitokGhostHasExclusions(InfinitokGhostReadReceipts)) {
+        peerID = InfinitokGhostChatPeerID(message, 3) ?: InfinitokGhostChatPeerID(self, 3);
     }
-    %orig;
+    InfinitokGhostReport(InfinitokGhostReadReceipts, peerID, ^{ %orig; });
 }
 %end
 
 %hook TIMInputStatusManager
 - (void)sendInputStatusWithConversationID:(id)conversationID inputStatus:(NSInteger)inputStatus {
-    if ([BHIManager hideTypingIndicator]) {
-        return;
-    }
-    %orig;
+    NSString *peerID = InfinitokGhostHasExclusions(InfinitokGhostTyping)
+        ? InfinitokGhostChatPeerID(conversationID, 3) : nil;
+    InfinitokGhostReport(InfinitokGhostTyping, peerID, ^{ %orig; });
 }
 %end
 
 %hook TIMOMessage
-- (BOOL)isRecalled {
+- (BOOL)recalled {
     BOOL orig = %orig;
     if ([BHIManager antiDeleteMessages]) {
         if (orig) {
-            ITDebug("anti-delete", @"isRecalled suppressed (orig=YES) for message %p", self);
+            ITDebug("anti-delete", @"recalled suppressed (orig=YES) for message %p", self);
         }
         return NO;
     }
@@ -3975,7 +4143,7 @@ static UIMenu *InfinitokPhotoDownloadMenu(AWEAwemeBaseViewController *rootVC, id
 }
 %end
 
-%hook AWEIMConversationController
+%hook AWEIMMessageListViewController
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     if ([BHIManager lockChats] && !InfinitokChatsUnlocked) {
@@ -3999,22 +4167,6 @@ static UIMenu *InfinitokPhotoDownloadMenu(AWEAwemeBaseViewController *rootVC, id
 }
 %end
 
-%hook AWEFeedRootViewController
-- (void)handleTabBarSelectedRefresh {
-    if ([BHIManager disableFeedRefresh]) {
-        return;
-    }
-    %orig;
-}
-%end
-%hook TTKFeedRootViewController
-- (void)handleTabBarSelectedRefresh {
-    if ([BHIManager disableFeedRefresh]) {
-        return;
-    }
-    %orig;
-}
-%end
 
 %hook AWEUserService
 
@@ -4193,22 +4345,6 @@ static const void *InfinitokTakoMarkerKey(void) {
 }
 %end
 
-%hook TTKFeedDetailTakoButton
-- (void)componentMount {
-    if ([BHIManager hideTakoButton]) {
-        ITDebug("tako", @"blocked componentMount on TTKFeedDetailTakoButton");
-        return;
-    }
-    %orig;
-}
-- (void)loadComponentView {
-    if ([BHIManager hideTakoButton]) {
-        ITDebug("tako", @"blocked loadComponentView on TTKFeedDetailTakoButton");
-        return;
-    }
-    %orig;
-}
-%end
 
 %hook TikTokTakoService
 + (BOOL)shouldShowTakoEntranceWithAwemeModel:(id)model referString:(NSString *)referString playlistPreviousPage:(id)playlistPreviousPage {
@@ -4299,11 +4435,6 @@ static const void *InfinitokTakoMarkerKey(void) {
 }
 %end
 
-%hook PIPOIAPStoreManager
--(bool)_pipo_isJailBrokenDeviceWithProductID:(id)arg2 orderID:(id)arg3 {
-	return NO;
-}
-%end
 
 %hook IESLiveDeviceInfo
 +(bool)isJailBroken {
@@ -4312,6 +4443,30 @@ static const void *InfinitokTakoMarkerKey(void) {
 %end
 
 %hook PIPOStoreKitHelper
++(bool)isJailBroken {
+	return NO;
+}
+%end
+
+%hook BDADeviceHelper
++(bool)isJailBroken {
+	return NO;
+}
+%end
+
+%hook TTInstallUtil
++(bool)isJailBroken {
+	return NO;
+}
+%end
+
+%hook TTKCommerceIAPStoreKitHelper
+-(bool)isJailBroken {
+	return NO;
+}
+%end
+
+%hook TikTokPhoneFeatureProducer
 -(bool)isJailBroken {
 	return NO;
 }
@@ -4342,7 +4497,7 @@ static const void *InfinitokTakoMarkerKey(void) {
 %end
 
 %hook FBSDKAppEventsUtility
-+(bool)isDebugBuild {
+-(bool)isDebugBuild {
 	return NO;
 }
 %end
@@ -4557,40 +4712,6 @@ static void InfinitokForceRemoveAccountLimit(void) {
     }
 }
 
-%hook AWEABTestManager
-+ (BOOL)boolValueForKey:(NSString *)key defaultValue:(BOOL)defaultValue {
-    static NSSet<NSString *> *profileKeys;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        profileKeys = [NSSet setWithArray:@[
-            @"ProfileUIRedesign", @"ProfileRedesign", @"ProfilePageRedesign",
-            @"ProfileV2", @"ProfileNewEntrance", @"ProfileViewNew",
-        ]];
-    });
-
-    if (InfinitokDebugLoggingEnabled() && key.length) {
-        static NSMutableSet<NSString *> *seenKeys;
-        static dispatch_once_t seenOnce;
-        dispatch_once(&seenOnce, ^{ seenKeys = [NSMutableSet set]; });
-        NSString *lower = key.lowercaseString;
-        if ([lower containsString:@"repost"] || [lower containsString:@"profile"] || [lower containsString:@"landscape"]) {
-            BOOL firstSighting;
-            @synchronized (seenKeys) {
-                firstSighting = ![seenKeys containsObject:key];
-                if (firstSighting) [seenKeys addObject:key];
-            }
-            if (firstSighting) {
-                ITDebug("experiments", @"AWEABTestManager boolValueForKey: saw key '%@' (default=%d)", key, defaultValue);
-            }
-        }
-    }
-    if ([BHIManager forceNewProfileUI] && key && [profileKeys containsObject:key]) {
-        ITDebug("experiments", @"AWEABTestManager boolValueForKey:%@ forced=YES (profile UI)", key);
-        return YES;
-    }
-    return %orig;
-}
-%end
 
 static __thread BOOL sInfinitokResolvingProfileBackground;
 
@@ -5013,6 +5134,19 @@ static void InfinitokHideTabText(UIView *bar) {
         }
     }
 }
+static void InfinitokLogTabBarInitialization(UIView *bar) {
+    if (!InfinitokGlassDiagnosticsEnabled()) return;
+    NSString *className = NSStringFromClass(bar.class);
+    if (!InfinitokFirstTime([@"glass-layout|" stringByAppendingString:className])) return;
+
+    NSMutableArray<NSString *> *children = [NSMutableArray array];
+    for (UIView *child in bar.subviews) [children addObject:NSStringFromClass(child.class)];
+    ITLog("glassbar", @"First %@ layout: override=%d iOS=%@ UIKit glass=%d glass views=%d bounds=%@ children=%@ uptime=%.3f s",
+          className, [BHIManager enableLiquidGlassTabBar], UIDevice.currentDevice.systemVersion,
+          objc_getClass("UIGlassEffect") != Nil, InfinitokIsGlassBar(bar),
+          NSStringFromCGRect(bar.bounds), [children componentsJoinedByString:@", "], NSProcessInfo.processInfo.systemUptime);
+}
+
 static void InfinitokInstallTabBarFit(void) {
     Class bar = NSClassFromString(@"TTKTabBar");
     SEL ls = NSSelectorFromString(@"layoutSubviews");
@@ -5020,6 +5154,7 @@ static void InfinitokInstallTabBarFit(void) {
     __block IMP orig = NULL;
     orig = InfinitokReplaceInstance(bar, ls, ^(UIView *v) {
         if (orig) ((void (*)(id, SEL))orig)(v, ls);
+        InfinitokLogTabBarInitialization(v);
         static BOOL busy = NO;
         if (busy) return;
 
@@ -5051,6 +5186,7 @@ static void InfinitokInstallTabBarFit(void) {
             __block IMP fo = NULL;
             fo = InfinitokReplaceInstance(fk, fl, ^(UIView *v) {
                 if (fo) ((void (*)(id, SEL))fo)(v, fl);
+                InfinitokLogTabBarInitialization(v);
                 @try { UIView *tk = InfinitokSiblingOfClass(v, @"TTKTabBar"); InfinitokFixLens(v, tk); [[InfinitokLensTicker shared] kick:v tik:tk]; } @catch (__unused id e) {}
             });
             ITLog("glassbar", @"hooked TTKFakeTabBar layoutSubviews");
@@ -5087,6 +5223,10 @@ static void InfinitokForcePadGates(void) {
 }
 
 static void InfinitokForceClassValue(NSString *cn, NSString *sn, uintptr_t value, BOOL (^gate)(void));
+static BOOL InfinitokGlassDiagnosticsEnabled(void) {
+    return [BHIManager enableLiquidGlassTabBar] || InfinitokDebugLoggingEnabled();
+}
+
 static void InfinitokInstallABExperiments(void) {
 
     InfinitokForceABClassMethod(@"tux_profile_icon_update", 1, ^BOOL{ return [BHIManager forceNewProfileUI]; });
@@ -5764,97 +5904,213 @@ static void InfinitokInstallDeletedOverlay(void) {
     ITLog("anti-delete", @"deleted-message overlay hooked %d cell classes", n);
 }
 
-static BOOL InfinitokGhostBlocksURL(NSString *u) {
-    if (![u isKindOfClass:[NSString class]] || !u.length) return NO;
-    static NSArray *paths;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        paths = @[@"/tiktok/story/view/report/v1", @"/tiktok/v1/story/highlight/collection/view/report",
-                  @"/tiktok/v1/activity_status/report", @"/aweme/v2/follow/feed/visit_report",
-                  @"/tiktok/user/profile/view_record/add/v1"];
-    });
-    for (NSString *p in paths) if ([u containsString:p]) return YES;
+static InfinitokGhostFeature InfinitokGhostURLFeature(NSString *url) {
+    if (![url isKindOfClass:[NSString class]] || !url.length) return InfinitokGhostFeatureCount;
+    if ([url containsString:@"/tiktok/story/view/report/v1"] ||
+        [url containsString:@"/tiktok/v1/story/highlight/collection/view/report"]) {
+        return InfinitokGhostStoryViews;
+    }
+    if ([url containsString:@"/tiktok/user/profile/view_record/add/v1"]) return InfinitokGhostProfileViews;
+    if ([url containsString:@"/tiktok/v1/activity_status/report"]) return InfinitokGhostOnlineStatus;
+    if ([url containsString:@"/aweme/v2/follow/feed/visit_report"]) return InfinitokGhostFriendsFeed;
+    return InfinitokGhostFeatureCount;
+}
+
+static char kInfinitokGhostRequestTarget;
+
+static NSString *InfinitokGhostRequestUserID(id request, NSDictionary *query, NSArray<NSString *> *keys) {
+    for (NSString *key in keys) {
+        NSString *userID = InfinitokGhostID(query[key]);
+        if (userID.length) return userID;
+        for (NSString *parameter in @[@"params", @"parameters", @"bodyParameters"]) {
+            userID = InfinitokGhostID(InfinitokGhostField(InfinitokGhostField(request, parameter), key));
+            if (userID.length) return userID;
+        }
+    }
+    return nil;
+}
+
+static BOOL InfinitokGhostBlocksRequest(id request, NSString *url) {
+    InfinitokGhostFeature feature = InfinitokGhostURLFeature(url);
+    if (feature == InfinitokGhostFeatureCount || ![BHIManager ghostFeatureEnabled:feature]) return NO;
+    if (feature != InfinitokGhostStoryViews && feature != InfinitokGhostProfileViews) return YES;
+    if (![BHIManager ghostExcludedUserIDs].count) return YES;
+
+    NSArray<NSString *> *targetKeys = feature == InfinitokGhostStoryViews
+        ? @[@"author_id", @"author_uid", @"story_author_id", @"target_uid", @"to_uid"]
+        : @[@"target_user_id", @"target_uid", @"viewed_user_id", @"to_user_id", @"to_uid"];
+    NSMutableDictionary *query = [NSMutableDictionary dictionary];
+    for (NSURLQueryItem *item in [NSURLComponents componentsWithString:url].queryItems) {
+        if (item.value.length) query[item.name] = item.value;
+    }
+    NSString *userID = InfinitokGhostRequestUserID(request, query, targetKeys)
+        ?: objc_getAssociatedObject(request, &kInfinitokGhostRequestTarget)
+        ?: NSThread.currentThread.threadDictionary[InfinitokGhostScopeKey(feature)];
+    if (!userID.length) {
+        userID = InfinitokGhostRequestUserID(request, query, @[@"user_id", @"uid"]);
+        NSString *currentID = InfinitokGhostFirstID([%c(AWEUser) currentUser], @[@"userID", @"uid"]);
+        if ([userID isEqualToString:currentID]) return YES;
+    }
+    if (![BHIManager isGhostUserExcluded:userID]) return YES;
+    objc_setAssociatedObject(request, &kInfinitokGhostRequestTarget, userID, OBJC_ASSOCIATION_COPY_NONATOMIC);
     return NO;
 }
 
-static void InfinitokGhostNoop(NSString *clsName, NSString *selName, BOOL meta) {
-    Class cls = NSClassFromString(clsName);
-    if (!cls) { ITDebug("ghost", @"missing class %@", clsName); return; }
-    SEL sel = NSSelectorFromString(selName);
-    Class target = meta ? object_getClass(cls) : cls;
-    if (!class_getInstanceMethod(target, sel)) { ITDebug("ghost", @"missing %@%@ %@", meta ? @"+" : @"-", clsName, selName); return; }
-    __block IMP orig = NULL;
+typedef NS_ENUM(NSUInteger, InfinitokGhostArgument) {
+    InfinitokGhostNoArgument,
+    InfinitokGhostStoryModel,
+    InfinitokGhostAuthorArgument,
+    InfinitokGhostStoryReceiver,
+    InfinitokGhostChatConversation,
+    InfinitokGhostChatBatch,
+    InfinitokGhostChatUpdate
+};
 
-    orig = InfinitokReplaceInstance(target, sel, ^uintptr_t(id self_, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6) {
-        if ([BHIManager ghostMode]) return 0;
-        return orig ? ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(self_, sel, a1, a2, a3, a4, a5, a6) : 0;
+static void InfinitokGhostHook(NSString *className, NSString *selectorName, BOOL classMethod,
+                               InfinitokGhostFeature feature, InfinitokGhostArgument argument) {
+    Class cls = NSClassFromString(className);
+    Class target = classMethod ? object_getClass(cls) : cls;
+    SEL selector = NSSelectorFromString(selectorName);
+    Method method = target ? class_getInstanceMethod(target, selector) : NULL;
+    if (!method) return;
+
+    // These selectors use only general-purpose ARM64 argument registers.
+    NSUInteger argumentCount = method_getNumberOfArguments(method);
+    if (argumentCount > 8) return;
+    for (NSUInteger index = 2; index < argumentCount; index++) {
+        char *type = method_copyArgumentType(method, (unsigned int)index);
+        BOOL compatible = type && strchr("@#:^*cCsSiIlLqQB", type[0]);
+        free(type);
+        if (!compatible) return;
+    }
+    char *returnType = method_copyReturnType(method);
+    BOOL compatibleReturn = returnType && strchr("v@#:^*cCsSiIlLqQB", returnType[0]);
+    free(returnType);
+    if (!compatibleReturn) return;
+
+    char *firstType = argumentCount > 2 ? method_copyArgumentType(method, 2) : NULL;
+    char *secondType = argumentCount > 3 ? method_copyArgumentType(method, 3) : NULL;
+    const BOOL firstIsObject = firstType && firstType[0] == '@';
+    const char authorType = secondType ? secondType[0] : 0;
+    free(firstType);
+    free(secondType);
+
+    __block IMP original = NULL;
+    original = InfinitokReplaceInstance(target, selector, ^uintptr_t(id receiver, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6) {
+        if (!original) return 0;
+        if (![BHIManager ghostFeatureEnabled:feature]) {
+            return ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))original)(receiver, selector, a1, a2, a3, a4, a5, a6);
+        }
+        if (argument == InfinitokGhostNoArgument || ![BHIManager ghostExcludedUserIDs].count) return 0;
+
+        id first = firstIsObject ? (__bridge id)(void *)a1 : nil;
+        NSString *userID = nil;
+        switch (argument) {
+            case InfinitokGhostStoryModel:
+                userID = InfinitokGhostStoryAuthorID(first);
+                break;
+            case InfinitokGhostAuthorArgument:
+                if (authorType == '@') userID = InfinitokGhostID((__bridge id)(void *)a2);
+                else if ((authorType == 'q' || authorType == 'Q') && a2) {
+                    userID = [NSString stringWithFormat:@"%llu", (unsigned long long)a2];
+                }
+                break;
+            case InfinitokGhostStoryReceiver:
+                userID = InfinitokGhostStoryAuthorID(receiver);
+                break;
+            case InfinitokGhostChatConversation:
+            case InfinitokGhostChatUpdate:
+                userID = InfinitokGhostChatPeerID(first, 3);
+                break;
+            case InfinitokGhostChatBatch:
+            case InfinitokGhostNoArgument:
+                break;
+        }
+
+        if (argument == InfinitokGhostChatBatch &&
+            ([first isKindOfClass:[NSArray class]] || [first isKindOfClass:[NSSet class]])) {
+            NSMutableArray *allowed = [NSMutableArray array];
+            for (id conversation in first) {
+                if ([BHIManager isGhostUserExcluded:InfinitokGhostChatPeerID(conversation, 3)]) {
+                    [allowed addObject:conversation];
+                }
+            }
+            if (!allowed.count) return 0;
+            id filtered = [first isKindOfClass:[NSSet class]] ? [NSSet setWithArray:allowed] : [allowed copy];
+            return ((uintptr_t (*)(id, SEL, id, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))original)(receiver, selector, filtered, a2, a3, a4, a5, a6);
+        }
+        if (!InfinitokGhostAllowsTarget(feature, userID)) return 0;
+
+        __block uintptr_t result = 0;
+        InfinitokGhostWithTarget(feature, userID, ^{
+            result = ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))original)(receiver, selector, a1, a2, a3, a4, a5, a6);
+        });
+        return result;
     });
-    ITDebug("ghost", @"hooked %@%@ %@", meta ? @"+" : @"-", clsName, selName);
 }
 
 static void InfinitokInstallGhostMode(void) {
-    static const char *list[][3] = {
-        {"TTKRichContentMarkReadService", "markAsRead:", "-"},
-        {"TTKStoryManager", "_reportStoryRead:authorID:unlocked:retryCnt:", "-"},
-        {"TTKStoryManager", "reportMarkRead:", "-"},
-        {"TTKStoryManager", "retryReportMarkReadIfNeeded:", "-"},
-        {"TTKStoryManager", "markStoryReaded:", "-"},
-        {"TTKStoryNetworkService", "reportViewHighlightCollectionWithCollectionID:completion:", "+"},
-        {"TTKGetUserStoryRequestModel", "setAllReadGids:", "-"},
-        {"TTKStoryDetailEntranceRequestModel", "setAllReadGids:", "-"},
-        {"TTKFriendsPlayedVideosRecorder", "recordForAwemeId:", "-"},
-        {"TTKFriendsPlayedVideosRecorder", "insertOrReplaceRecordToDatabase:", "-"},
-        {"TTKNoticeRepostItemListDataController", "postViewedAwemeIDsBeforeFeedContainerDisappear", "-"},
-        {"TIMMessageMarkAsReadOperator", "clientMarkConversationAsRead:sendToServer:", "-"},
-        {"TIMMessageMarkAsReadOperator", "clientMarkAllConversationsAsReadWithSendToServer:", "-"},
-        {"TIMMessageMarkAsReadOperator", "clientBatchMarkConversationsAsRead:sendToServer:", "-"},
-        {"TIMMessageMarkAsReadOperator", "clientMarkConversationAsRead:tillMessagePullIndex:serverMessageID:sendToServer:", "-"},
-        {"TIMMessageMarkAsReadOperator", "serverMarkConversationAsRead:tillPullIndex:readBadgeCount:trackerReason:", "-"},
-        {"TIMMessageMarkAsReadOperator", "p_sendBatchMarkReadRequestWithUpdate:context:cidToOldFakeUnreadCountMap:", "-"},
-        {"TIMMessageMarkAsReadOperator", "p_clientUpdateReadIndexWithEntry:context:currentReadIndex:currentContentReadIndex:oldFakeUnreadCount:sendToServer:", "-"},
-        {"TIMMessageMarkAsReadOperator", "p_clientBatchUpdateReadIndexWithUpdate:context:cidToOldFakeUnreadCountMap:sendToServer:", "-"},
-        {"AWEIMActivityStatusReportManager", "p_reportActivityStatusIfNeededWithParams:", "-"},
-        {"AWEIMActivityStatusReportManager", "p_reportActivityStatusWithParams:", "-"},
-        {"AWEIMActivityStatusReportManager", "p_enableReportOnlineStatus", "-"},
-        {"AWEIMActivityStatusReportManager", "reportActivityStatusForRegularIfNeeded", "-"},
-        {"AWEIMActivityStatusReportManager", "reportActivityStatusForColdLaunchIfNeeded", "-"},
-        {"AWEIMActivityStatusReportManager", "reportActivityStatusForSwitchAccountIfNeeded", "-"},
-        {"AWEIMActivityStatusReportManager", "reportActivityStatusForEnableActivityStatusSwitchIfNeeded", "-"},
-        {"AWEIMActivityStatusReportManager", "reportActivityStatusForEnableActivityStatusPushSwitchIfNeeded", "-"},
-        {"AWEIMActivityStatusReportManager", "p_reportOnlineIfNeededWithScene:", "-"},
-        {"AWEIMActivityStatusReportNetworkService", "requestReportCurrentUserActivityStatusWithType:sceneType:onCompletion:", "+"},
-        {"TIMOInputStatusManager", "sendInputStatusWithConversationID:inputStatus:", "-"},
-        {"TTKTypingFeatureTracker", "reportInputEventsWithContextParams:", "-"},
+    static const struct {
+        const char *className;
+        const char *selectorName;
+        InfinitokGhostFeature feature;
+        InfinitokGhostArgument argument;
+        BOOL classMethod;
+    } hooks[] = {
+        {"TTKRichContentMarkReadService", "markAsRead:", InfinitokGhostStoryViews, InfinitokGhostStoryModel, NO},
+        {"TTKStoryManager", "_reportStoryRead:authorID:unlocked:retryCnt:", InfinitokGhostStoryViews, InfinitokGhostAuthorArgument, NO},
+        {"TTKStoryManager", "reportMarkRead:", InfinitokGhostStoryViews, InfinitokGhostStoryModel, NO},
+        {"TTKStoryManager", "retryReportMarkReadIfNeeded:", InfinitokGhostStoryViews, InfinitokGhostStoryModel, NO},
+        {"TTKStoryManager", "markStoryReaded:", InfinitokGhostStoryViews, InfinitokGhostStoryModel, NO},
+        {"TTKStoryNetworkService", "reportViewHighlightCollectionWithCollectionID:completion:", InfinitokGhostStoryViews, InfinitokGhostStoryReceiver, YES},
+        {"TTKGetUserStoryRequestModel", "setAllReadGids:", InfinitokGhostStoryViews, InfinitokGhostStoryReceiver, NO},
+        {"TTKStoryDetailEntranceRequestModel", "setAllReadGids:", InfinitokGhostStoryViews, InfinitokGhostStoryReceiver, NO},
+        {"TTKFriendsPlayedVideosRecorder", "recordForAwemeId:", InfinitokGhostFriendsFeed, InfinitokGhostNoArgument, NO},
+        {"TTKFriendsPlayedVideosRecorder", "insertOrReplaceRecordToDatabase:", InfinitokGhostFriendsFeed, InfinitokGhostNoArgument, NO},
+        {"TTKNoticeRepostItemListDataController", "postViewedAwemeIDsBeforeFeedContainerDisappear", InfinitokGhostRepostViews, InfinitokGhostNoArgument, NO},
+        {"TIMMessageMarkAsReadOperator", "clientMarkConversationAsRead:sendToServer:", InfinitokGhostReadReceipts, InfinitokGhostChatConversation, NO},
+        {"TIMMessageMarkAsReadOperator", "clientMarkAllConversationsAsReadWithSendToServer:", InfinitokGhostReadReceipts, InfinitokGhostNoArgument, NO},
+        {"TIMMessageMarkAsReadOperator", "clientBatchMarkConversationsAsRead:sendToServer:", InfinitokGhostReadReceipts, InfinitokGhostChatBatch, NO},
+        {"TIMMessageMarkAsReadOperator", "clientMarkConversationAsRead:tillMessagePullIndex:serverMessageID:sendToServer:", InfinitokGhostReadReceipts, InfinitokGhostChatConversation, NO},
+        {"TIMMessageMarkAsReadOperator", "serverMarkConversationAsRead:tillPullIndex:readBadgeCount:trackerReason:", InfinitokGhostReadReceipts, InfinitokGhostChatConversation, NO},
+        {"TIMMessageMarkAsReadOperator", "p_sendBatchMarkReadRequestWithUpdate:context:cidToOldFakeUnreadCountMap:", InfinitokGhostReadReceipts, InfinitokGhostChatUpdate, NO},
+        {"TIMMessageMarkAsReadOperator", "p_clientUpdateReadIndexWithEntry:context:currentReadIndex:currentContentReadIndex:oldFakeUnreadCount:sendToServer:", InfinitokGhostReadReceipts, InfinitokGhostChatUpdate, NO},
+        {"TIMMessageMarkAsReadOperator", "p_clientBatchUpdateReadIndexWithUpdate:context:cidToOldFakeUnreadCountMap:sendToServer:", InfinitokGhostReadReceipts, InfinitokGhostChatUpdate, NO},
+        {"AWEIMActivityStatusReportManager", "p_reportActivityStatusIfNeededWithParams:", InfinitokGhostOnlineStatus, InfinitokGhostNoArgument, NO},
+        {"AWEIMActivityStatusReportManager", "p_reportActivityStatusWithParams:", InfinitokGhostOnlineStatus, InfinitokGhostNoArgument, NO},
+        {"AWEIMActivityStatusReportManager", "p_enableReportOnlineStatus", InfinitokGhostOnlineStatus, InfinitokGhostNoArgument, NO},
+        {"AWEIMActivityStatusReportManager", "reportActivityStatusForRegularIfNeeded", InfinitokGhostOnlineStatus, InfinitokGhostNoArgument, NO},
+        {"AWEIMActivityStatusReportManager", "reportActivityStatusForColdLaunchIfNeeded", InfinitokGhostOnlineStatus, InfinitokGhostNoArgument, NO},
+        {"AWEIMActivityStatusReportManager", "reportActivityStatusForSwitchAccountIfNeeded", InfinitokGhostOnlineStatus, InfinitokGhostNoArgument, NO},
+        {"AWEIMActivityStatusReportManager", "reportActivityStatusForEnableActivityStatusSwitchIfNeeded", InfinitokGhostOnlineStatus, InfinitokGhostNoArgument, NO},
+        {"AWEIMActivityStatusReportManager", "reportActivityStatusForEnableActivityStatusPushSwitchIfNeeded", InfinitokGhostOnlineStatus, InfinitokGhostNoArgument, NO},
+        {"AWEIMActivityStatusReportManager", "p_reportOnlineIfNeededWithScene:", InfinitokGhostOnlineStatus, InfinitokGhostNoArgument, NO},
+        {"AWEIMActivityStatusReportNetworkService", "requestReportCurrentUserActivityStatusWithType:sceneType:onCompletion:", InfinitokGhostOnlineStatus, InfinitokGhostNoArgument, YES},
+        {"TIMOInputStatusManager", "sendInputStatusWithConversationID:inputStatus:", InfinitokGhostTyping, InfinitokGhostChatConversation, NO},
+        {"TTKTypingFeatureTracker", "reportInputEventsWithContextParams:", InfinitokGhostTyping, InfinitokGhostChatConversation, NO},
     };
-    for (size_t i = 0; i < sizeof(list) / sizeof(list[0]); i++)
-        InfinitokGhostNoop(@(list[i][0]), @(list[i][1]), list[i][2][0] == '+');
+    for (NSUInteger i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++) {
+        InfinitokGhostHook(@(hooks[i].className), @(hooks[i].selectorName), hooks[i].classMethod,
+                           hooks[i].feature, hooks[i].argument);
+    }
 
-    Class req = NSClassFromString(@"AWENetworkRequest");
-    SEL us = NSSelectorFromString(@"urlString");
-    if (req && class_getInstanceMethod(req, us)) {
-        __block IMP origURL = NULL;
-        origURL = InfinitokReplaceInstance(req, us, ^id(id self_) {
-            id u = ((id (*)(id, SEL))origURL)(self_, us);
-            if ([BHIManager ghostMode] && InfinitokGhostBlocksURL(u)) {
-                ITDebug("ghost", @"blocked request %@", u);
-                return @"infinitok-privacy-blocked://local";
-            }
-            return u;
+    Class requestClass = NSClassFromString(@"AWENetworkRequest");
+    SEL urlSelector = NSSelectorFromString(@"urlString");
+    if (!requestClass || !class_getInstanceMethod(requestClass, urlSelector)) return;
+
+    __block IMP originalURL = NULL;
+    originalURL = InfinitokReplaceInstance(requestClass, urlSelector, ^id(id request) {
+        NSString *url = ((id (*)(id, SEL))originalURL)(request, urlSelector);
+        return InfinitokGhostBlocksRequest(request, url) ? @"infinitok-privacy-blocked://local" : url;
+    });
+    SEL retrySelector = NSSelectorFromString(@"shouldRetryWithError:");
+    if (class_getInstanceMethod(requestClass, retrySelector)) {
+        __block IMP originalRetry = NULL;
+        originalRetry = InfinitokReplaceInstance(requestClass, retrySelector, ^BOOL(id request, NSError *error) {
+            NSString *url = ((id (*)(id, SEL))originalURL)(request, urlSelector);
+            if (InfinitokGhostBlocksRequest(request, url)) return NO;
+            return ((BOOL (*)(id, SEL, id))originalRetry)(request, retrySelector, error);
         });
-        SEL rs = NSSelectorFromString(@"shouldRetryWithError:");
-        if (class_getInstanceMethod(req, rs)) {
-            __block IMP origRetry = NULL;
-            origRetry = InfinitokReplaceInstance(req, rs, ^BOOL(id self_, id err) {
-                if ([BHIManager ghostMode]) {
-                    id u = ((id (*)(id, SEL))origURL)(self_, us);
-                    if (InfinitokGhostBlocksURL(u)) return NO;
-                }
-                return ((BOOL (*)(id, SEL, id))origRetry)(self_, rs, err);
-            });
-        }
-        ITLog("ghost", @"AWENetworkRequest URL blocking installed");
-    } else {
-        ITLog("ghost", @"AWENetworkRequest urlString missing");
     }
 }
 
@@ -6059,6 +6315,36 @@ static void InfinitokInstallAntiDelete(void) {
     InfinitokNoopWhen(@"TTKFeedPausePanelVisualSearchConfig", @"canShowActionWithModel:interactionContext:", NO, noSimilar);
 }
 
+static void InfinitokLogAdHookAudit(void) {
+    static const struct { const char *cls; const char *sel; BOOL isClassMethod; } hooks[] = {
+        {"AWEAwemeModel", "initWithDictionary:error:", NO},
+        {"AWEAwemeModel", "isAds", NO}, {"AWEAwemeModel", "isAdsOrPseudoAds", NO},
+        {"AWEAwemeModel", "isCPCAd", NO}, {"AWEAwemeModel", "isBiddingAdVideo", NO}, {"AWEAwemeModel", "isNoAccountAd", NO},
+        {"AWEAwesomeSplashManager", "shouldShowAwesomeSplash", NO}, {"AWEAwesomeSplashManager", "hasAwesomeSplash", NO},
+        {"AWEAwesomeSplashManager", "canShowSplashWithTabType:", NO}, {"AWEAwesomeSplashManager", "canShowSplashModelWithSplashID:", NO},
+        {"AWEAwesomeSplashManager", "likelyShowSplashInColdLaunch", NO},
+        {"BDASplashManager", "shouldShowSplashAccordingToUDP", NO}, {"BDASplashManager", "shouldShowSplashAccordingToUDPAndPreloadData:", NO},
+        {"TTAdSplashUDPManager", "shouldShowAdWithUDPResult", NO},
+        {"TTKSplashSDKi18NNewAdapter", "canShowSplashModel:", NO}, {"TTKSplashSDKi18NNewAdapter", "isAwesomeSplashModelValid:", NO},
+        {"TTKCommerceProfileAdDataHelper", "shouldAddAd:", NO}, {"TTKFeedDetailCommerceComponent", "shouldAddAdInProfile", NO},
+        {"TTKCommentAdsCellComponent", "hasValidAdsCell", NO}, {"AWECommentListHeaderView", "shouldShowAdAnoleSlotView", NO},
+        {"TTKCommentADGuideViewComponent", "shouldShowAdCommmetGuide:", NO},
+        {"TTKCommentADGuideViewComponent", "shouldShowAdCommmetGuideAtIndexPath:tableView:", NO},
+        {"TTKCommerceInteractionMidRollLongVideoManager", "requestMidRollAd", NO},
+        {"TTKPersonalAdsPopup", "canShow:context:", NO}, {"TTKPersonalAdsOptimizationPopup", "canShow:context:", NO},
+    };
+    for (size_t i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++) {
+        Class cls = objc_getClass(hooks[i].cls);
+        SEL sel = sel_registerName(hooks[i].sel);
+        Method method = cls ? (hooks[i].isClassMethod ? class_getClassMethod(cls, sel) : class_getInstanceMethod(cls, sel)) : NULL;
+        if (!cls) {
+            ITLog("ads", @"hook target class missing: %s", hooks[i].cls);
+        } else if (!method) {
+            ITLog("ads", @"hook target selector missing: -[%s %s]", hooks[i].cls, hooks[i].sel);
+        }
+    }
+}
+
 static void InfinitokInstallPortFeatures(void) {
     InfinitokInstallAntiDelete();
     InfinitokInstallGhostMode();
@@ -6069,6 +6355,8 @@ static void InfinitokInstallPortFeatures(void) {
 }
 
 %ctor {
+    InfinitokInstallLiquidGlassChromeLifecycle();
+    InfinitokInstallOfflineVideoDiagnostics();
     jailbreakPaths = @[
         @"/Applications/Cydia.app", @"/Applications/blackra1n.app",
         @"/Applications/FakeCarrier.app", @"/Applications/Icy.app",
@@ -6099,6 +6387,8 @@ static void InfinitokInstallPortFeatures(void) {
                                       @"TTKFeedDetailTakoButton", @"FeedTabCornerTakoItem"]);
     InfinitokLogClassExists("hide", @[@"AWETabBarPlusButton", @"AWEPlayInteractionDummyDownloadBarElement",
                                       @"AWEPlayInteractionAIGCLabelElement", @"AWELiveFeedEntranceView"]);
+
+    InfinitokLogAdHookAudit();
 
     InfinitokInstallProfileBackgroundHooks();
     InfinitokInstallPortFeatures();
