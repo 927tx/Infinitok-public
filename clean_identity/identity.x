@@ -1122,22 +1122,6 @@ static void CleanIdentityUpdateFeedAvatarView(UIView *view) {
 }
 %end
 
-%hook AWEPlayInteractionUserAvatarView
-- (void)layoutSubviews {
-    %orig;
-    CleanIdentityUpdateFeedAvatarView((UIView *)self);
-}
-- (void)didMoveToWindow {
-    %orig;
-    CleanIdentityUpdateFeedAvatarView((UIView *)self);
-}
-- (void)setHidden:(BOOL)hidden {
-    if ([CleanIdentityPrefs hideVideoAvatars] && CleanIdentityIsRightFeedAvatar((UIView *)self))
-        hidden = YES;
-    %orig(hidden);
-}
-%end
-
 // Fallback for older builds where the music disc is its own UIView.
 %hook AWEPlayInteractionMusicView
 - (void)layoutSubviews {

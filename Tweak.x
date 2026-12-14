@@ -1572,9 +1572,7 @@ static void InfinitokForceBioLinkSafariRedirect(void) {
     }
 }
 
-%hook UIViewController
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
+static void InfinitokRedirectWebViewToSafariIfNeeded(UIViewController *self) {
     if (![BHIManager alwaysOpenSafari]) {
         return;
     }
@@ -1589,7 +1587,6 @@ static void InfinitokForceBioLinkSafariRedirect(void) {
     }
     InfinitokTryRedirectToSafari(self);
 }
-%end
 
 
 #pragma mark - Blurred video behind menus
@@ -1714,6 +1711,7 @@ static void InfinitokDumpWindowTree(UIWindow *w, NSString *label) {
 %hook UIViewController
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    InfinitokRedirectWebViewToSafariIfNeeded(self);
     NSString *name = NSStringFromClass([self class]);
     BOOL tiktokClass = [name hasPrefix:@"TTK"] || [name hasPrefix:@"AWE"] || [name hasPrefix:@"TUX"];
     BOOL matched = tiktokClass && InfinitokIsBlurPanelController(self);
@@ -1947,28 +1945,6 @@ static NSString *InfinitokRegionCode(NSString *api, NSString *orig, BOOL lowerca
 }
 %end
 
-%hook TTKStoreRegionModel
-- (id)storeRegion {
- if ([BHIManager regionChangingEnabled]) {
-        if ([BHIManager selectedRegion]) {
-            NSDictionary *selectedRegion = [BHIManager selectedRegion];
-            return selectedRegion[@"code"];
-        }
-        return %orig;
-    }
-    return %orig;
-}
-- (void)setStoreRegion:(id)arg1 {
-    if ([BHIManager regionChangingEnabled]) {
-        if ([BHIManager selectedRegion]) {
-            NSDictionary *selectedRegion = [BHIManager selectedRegion];
-            return %orig(selectedRegion[@"code"]);
-        }
-        return %orig(arg1);
-    }
-    return %orig(arg1);
-}
-%end
 
 %hook TTInstallIDManager
 - (id)currentAppRegion {
@@ -4448,17 +4424,7 @@ static const void *InfinitokTakoMarkerKey(void) {
 }
 %end
 
-%hook BDADeviceHelper
-+(bool)isJailBroken {
-	return NO;
-}
-%end
 
-%hook TTInstallUtil
-+(bool)isJailBroken {
-	return NO;
-}
-%end
 
 %hook TTKCommerceIAPStoreKitHelper
 -(bool)isJailBroken {
