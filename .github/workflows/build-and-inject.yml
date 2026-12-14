@@ -40,7 +40,7 @@ on:
         required: false
         default: "rootful (used in ipa)"
       create_release:
-        description: "Publish a GitHub Release containing the download links in a text file"
+        description: "Create a draft GitHub Release containing the download links in a text file"
         type: boolean
         required: false
         default: true
@@ -412,12 +412,12 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           echo "RELEASE_NAME=$NAME" >> "$GITHUB_ENV"
 
-      - name: Publish release with links
+      - name: Create draft release with links
         if: ${{ (inputs.ipa_upload_host != 'none' || inputs.deb_upload_host != 'none') && inputs.create_release }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_NAME }}
           files: download_links.txt
-          draft: false
+          draft: true
           prerelease: false

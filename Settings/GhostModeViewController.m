@@ -7,7 +7,6 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = IKLocalize(@"extra.ghost_mode.title");
-    self.navigationItem.rightBarButtonItem = self.editButtonItem;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
