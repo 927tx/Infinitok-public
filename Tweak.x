@@ -2619,7 +2619,8 @@ static BOOL InfinitokShouldFakeStats(id component) {
             iconName, isLikeButton ? @"YES" : @"NO", currentlyLiked ? @"YES" : @"NO", [BHIManager likeConfirmation] ? @"YES" : @"NO");
     BOOL isFavoriteButton = iconName.length > 0 && !isLikeButton &&
         ([iconName rangeOfString:@"Collect" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-         [iconName rangeOfString:@"Favorite" options:NSCaseInsensitiveSearch].location != NSNotFound);
+         [iconName rangeOfString:@"Favorite" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+         [iconName rangeOfString:@"bookmark" options:NSCaseInsensitiveSearch].location != NSNotFound);
     BOOL favoriteSelected = ((UIControl *)self).selected;
     if ([BHIManager confirmFavorite] && isFavoriteButton && !favoriteSelected) {
         __weak __typeof(self) weakFav = self;
