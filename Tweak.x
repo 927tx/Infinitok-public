@@ -1628,35 +1628,35 @@ static UIBlurEffectStyle InfinitokBlurEffectStyle(void) {
     return UIBlurEffectStyleDark;
 }
 
-static void InfinitokInstallBlurOverlay(UIViewController *vc) {
+static void InfinitokAttachBlurOverlay(UIViewController *vc, UIView *snapshotView, UIImage *snapshotImage, UIWindow *window, NSInteger attemptsLeft) {
     if (objc_getAssociatedObject(vc, kInfinitokBlurOverlayKey)) return;
     UIView *host = vc.view.superview;
-    UIWindow *window = InfinitokBlurHostWindow(vc);
-    if (!host || !window) {
-        ITDebug("blurpanel", @"no host/window for %@", NSStringFromClass([vc class]));
+    if (!host) {
+        // A modal panel can get its view added to the container only after viewWillAppear: returns.
+        if (attemptsLeft > 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                InfinitokAttachBlurOverlay(vc, snapshotView, snapshotImage, window, attemptsLeft - 1);
+            });
+        } else {
+            ITDebug("blurpanel", @"no host view for %@", NSStringFromClass([vc class]));
+        }
         return;
     }
-
-    // Capture the full-size video before TikTok starts shrinking it. The panel's own view is hidden for the capture.
-    BOOL wasHidden = vc.view.hidden;
-    vc.view.hidden = YES;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:window.bounds];
-    UIImage *snapshot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:NO];
-    }];
-    vc.view.hidden = wasHidden;
-    if (!snapshot) return;
 
     UIView *overlay = [[UIView alloc] initWithFrame:[host convertRect:window.bounds fromView:window]];
     overlay.userInteractionEnabled = NO;
     overlay.clipsToBounds = YES;
     overlay.alpha = 0;
 
-    UIImageView *image = [[UIImageView alloc] initWithFrame:overlay.bounds];
-    image.image = snapshot;
-    image.contentMode = UIViewContentModeScaleAspectFill;
-    image.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [overlay addSubview:image];
+    UIView *content = snapshotView;
+    if (!content) {
+        UIImageView *imageView = [[UIImageView alloc] initWithImage:snapshotImage];
+        imageView.contentMode = UIViewContentModeScaleAspectFill;
+        content = imageView;
+    }
+    content.frame = overlay.bounds;
+    content.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [overlay addSubview:content];
 
     UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:InfinitokBlurEffectStyle()]];
     blur.frame = overlay.bounds;
@@ -1675,7 +1675,29 @@ static void InfinitokInstallBlurOverlay(UIViewController *vc) {
     [host insertSubview:overlay belowSubview:vc.view];
     objc_setAssociatedObject(vc, kInfinitokBlurOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [UIView animateWithDuration:0.2 animations:^{ overlay.alpha = 1; }];
-    ITDebug("blurpanel", @"blur overlay installed behind %@", NSStringFromClass([vc class]));
+    ITDebug("blurpanel", @"blur overlay installed behind %@ (snapshot %@)", NSStringFromClass([vc class]), snapshotView ? @"view" : @"image");
+}
+
+static void InfinitokInstallBlurOverlay(UIViewController *vc) {
+    if (objc_getAssociatedObject(vc, kInfinitokBlurOverlayKey)) return;
+    UIWindow *window = InfinitokBlurHostWindow(vc);
+    if (!window) {
+        ITDebug("blurpanel", @"no window for %@", NSStringFromClass([vc class]));
+        return;
+    }
+
+    // Capture the full-size video before TikTok starts shrinking it. The compositor snapshot includes
+    // hardware video layers, which drawViewHierarchyInRect: renders as black; the image path is only a fallback.
+    UIView *snapshotView = [window snapshotViewAfterScreenUpdates:NO];
+    UIImage *snapshotImage = nil;
+    if (!snapshotView) {
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:window.bounds];
+        snapshotImage = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:NO];
+        }];
+        if (!snapshotImage) return;
+    }
+    InfinitokAttachBlurOverlay(vc, snapshotView, snapshotImage, window, 2);
 }
 
 static void InfinitokRemoveBlurOverlay(UIViewController *vc) {
