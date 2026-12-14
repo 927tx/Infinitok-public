@@ -1591,7 +1591,16 @@ static void InfinitokRedirectWebViewToSafariIfNeeded(UIViewController *self) {
 
 #pragma mark - Blurred video behind menus
 
-static const void *kInfinitokBlurOverlayKey = &kInfinitokBlurOverlayKey;
+// Controllers that currently want the backdrop (weak, so one that deallocates without disappearing cannot pin it).
+// Several controllers of one panel appear together (TTKNSharePanelViewController + TTKCISharePanelExtensionContainerViewController);
+// the first builds the backdrop, the rest only keep it alive until the last one disappears.
+static NSHashTable<UIViewController *> *InfinitokBlurHolders(void) {
+    static NSHashTable<UIViewController *> *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ table = [NSHashTable weakObjectsHashTable]; });
+    return table;
+}
+static __weak UIView *sInfinitokBlurOverlay = nil;
 
 // Panels that make TikTok shrink the video. Matched by class-name fragment so it keeps working across versions.
 // Turn on Debug Logging to see the class names of any panel that is not matched ([blurpanel] tag), then add a fragment here.
@@ -1606,6 +1615,42 @@ static BOOL InfinitokIsBlurPanelController(UIViewController *vc) {
     });
     for (NSString *f in fragments) {
         if ([name rangeOfString:f].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+// Direct messages: no backdrop there. No DM screen class name is in the debug log yet, so this matches the IM naming seen in the
+// [anti-delete] hooks (AWEIM*, TTKIM*, TikTokIM* module). Case-sensitive on purpose so AWEImage*/TTKImage* do not match.
+// The controller chain is logged ([blurpanel] "context of ...") so the match can be tightened from a real DM log.
+static BOOL InfinitokClassNameIsMessaging(NSString *name) {
+    return [name containsString:@"AWEIM"] || [name containsString:@"TTKIM"] || [name containsString:@"TikTokIM"];
+}
+
+static void InfinitokCollectControllerNames(UIViewController *c, NSMutableArray<NSString *> *names, NSInteger depth) {
+    if (!c || depth > 6) return;
+    [names addObject:NSStringFromClass([c class])];
+    if ([c isKindOfClass:[UINavigationController class]]) {
+        InfinitokCollectControllerNames(((UINavigationController *)c).topViewController, names, depth + 1);
+    } else if ([c isKindOfClass:[UITabBarController class]]) {
+        InfinitokCollectControllerNames(((UITabBarController *)c).selectedViewController, names, depth + 1);
+    }
+}
+
+// Walks up through parents and presenters; navigation and tab controllers also contribute what they currently show,
+// so a panel opened over the inbox/chat tab is recognised even though the chat is not its direct parent.
+static BOOL InfinitokIsDirectMessageContext(UIViewController *vc, NSString **matchedName) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    UIViewController *c = vc.parentViewController ?: vc.presentingViewController;
+    for (NSInteger i = 0; c && i < 16; i++) {
+        InfinitokCollectControllerNames(c, names, 0);
+        c = c.parentViewController ?: c.presentingViewController;
+    }
+    ITDebug("blurpanel", @"context of %@: %@", NSStringFromClass([vc class]), [names componentsJoinedByString:@" > "]);
+    for (NSString *n in names) {
+        if (InfinitokClassNameIsMessaging(n)) {
+            if (matchedName) *matchedName = n;
+            return YES;
+        }
     }
     return NO;
 }
@@ -1628,18 +1673,40 @@ static UIBlurEffectStyle InfinitokBlurEffectStyle(void) {
     return UIBlurEffectStyleDark;
 }
 
-static void InfinitokAttachBlurOverlay(UIViewController *vc, UIView *snapshotView, UIImage *snapshotImage, UIWindow *window, NSInteger attemptsLeft) {
-    if (objc_getAssociatedObject(vc, kInfinitokBlurOverlayKey)) return;
-    UIView *host = vc.view.superview;
-    if (!host) {
-        // A modal panel can get its view added to the container only after viewWillAppear: returns.
-        if (attemptsLeft > 0) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                InfinitokAttachBlurOverlay(vc, snapshotView, snapshotImage, window, attemptsLeft - 1);
-            });
-        } else {
-            ITDebug("blurpanel", @"no host view for %@", NSStringFromClass([vc class]));
+// Where the backdrop goes. A popover-presented panel (the iPad share panel) lives inside a _UIPopoverView that clips to the
+// popover's own size, so the backdrop has to go into the popover's container, between its dimming view and the popover.
+// Everything else: directly behind the panel's own view.
+static UIView *InfinitokBlurHostView(UIViewController *vc, UIView **below) {
+    for (UIView *v = vc.view; v; v = v.superview) {
+        if ([NSStringFromClass([v class]) isEqualToString:@"_UIPopoverView"] && v.superview) {
+            *below = v;
+            return v.superview;
         }
+    }
+    *below = vc.view;
+    return vc.view.superview;
+}
+
+static void InfinitokDropBlurHolder(UIViewController *vc) {
+    [InfinitokBlurHolders() removeObject:vc];
+}
+
+static void InfinitokAttachBlurOverlay(UIViewController *vc, UIView *snapshotView, UIImage *snapshotImage, UIWindow *window, NSInteger attemptsLeft) {
+    // Already up, or the panel went away while this was waiting for its view.
+    if (sInfinitokBlurOverlay || ![InfinitokBlurHolders() containsObject:vc]) return;
+
+    UIView *below = nil;
+    UIView *host = InfinitokBlurHostView(vc, &below);
+    if ((!host || !vc.view.window) && attemptsLeft > 0) {
+        // A modal panel can get its view added to the container only after viewWillAppear: returns.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            InfinitokAttachBlurOverlay(vc, snapshotView, snapshotImage, window, attemptsLeft - 1);
+        });
+        return;
+    }
+    if (!host) {
+        ITDebug("blurpanel", @"no host view for %@", NSStringFromClass([vc class]));
+        InfinitokDropBlurHolder(vc);
         return;
     }
 
@@ -1672,17 +1739,27 @@ static void InfinitokAttachBlurOverlay(UIViewController *vc, UIView *snapshotVie
         [overlay addSubview:dimView];
     }
 
-    [host insertSubview:overlay belowSubview:vc.view];
-    objc_setAssociatedObject(vc, kInfinitokBlurOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [host insertSubview:overlay belowSubview:below];
+    sInfinitokBlurOverlay = overlay;
     [UIView animateWithDuration:0.2 animations:^{ overlay.alpha = 1; }];
-    ITDebug("blurpanel", @"blur overlay installed behind %@ (snapshot %@)", NSStringFromClass([vc class]), snapshotView ? @"view" : @"image");
+    ITDebug("blurpanel", @"blur overlay installed behind %@ in %@ (snapshot %@)", NSStringFromClass([vc class]), NSStringFromClass([host class]), snapshotView ? @"view" : @"image");
 }
 
 static void InfinitokInstallBlurOverlay(UIViewController *vc) {
-    if (objc_getAssociatedObject(vc, kInfinitokBlurOverlayKey)) return;
+    NSHashTable<UIViewController *> *holders = InfinitokBlurHolders();
+    if ([holders containsObject:vc]) return;
+    if (holders.allObjects.count == 0 && sInfinitokBlurOverlay) {
+        // Left behind by a controller that never reported disappearing.
+        [sInfinitokBlurOverlay removeFromSuperview];
+        sInfinitokBlurOverlay = nil;
+    }
+    [holders addObject:vc];
+    if (holders.allObjects.count > 1) return; // another controller of this panel owns the backdrop
+
     UIWindow *window = InfinitokBlurHostWindow(vc);
     if (!window) {
         ITDebug("blurpanel", @"no window for %@", NSStringFromClass([vc class]));
+        InfinitokDropBlurHolder(vc);
         return;
     }
 
@@ -1695,15 +1772,22 @@ static void InfinitokInstallBlurOverlay(UIViewController *vc) {
         snapshotImage = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
             [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:NO];
         }];
-        if (!snapshotImage) return;
+        if (!snapshotImage) {
+            InfinitokDropBlurHolder(vc);
+            return;
+        }
     }
     InfinitokAttachBlurOverlay(vc, snapshotView, snapshotImage, window, 2);
 }
 
 static void InfinitokRemoveBlurOverlay(UIViewController *vc) {
-    UIView *overlay = objc_getAssociatedObject(vc, kInfinitokBlurOverlayKey);
+    NSHashTable<UIViewController *> *holders = InfinitokBlurHolders();
+    if (![holders containsObject:vc]) return;
+    [holders removeObject:vc];
+    if (holders.allObjects.count > 0) return; // another controller of this panel is still on screen
+    UIView *overlay = sInfinitokBlurOverlay;
+    sInfinitokBlurOverlay = nil;
     if (!overlay) return;
-    objc_setAssociatedObject(vc, kInfinitokBlurOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [UIView animateWithDuration:0.2 animations:^{ overlay.alpha = 0; } completion:^(BOOL finished) {
         [overlay removeFromSuperview];
     }];
@@ -1750,8 +1834,13 @@ static void InfinitokDumpWindowTree(UIWindow *w, NSString *label) {
             });
         }
     }
-    if (![BHIManager blurPanels]) return;
-    if (matched) InfinitokInstallBlurOverlay(self);
+    if (![BHIManager blurPanels] || !matched) return;
+    NSString *dmClass = nil;
+    if (InfinitokIsDirectMessageContext(self, &dmClass)) {
+        ITDebug("blurpanel", @"skipped %@: direct-message context (%@)", name, dmClass);
+        return;
+    }
+    InfinitokInstallBlurOverlay(self);
 }
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
